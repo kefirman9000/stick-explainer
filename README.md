@@ -78,7 +78,7 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
 
 ## Download (Windows)
 
-**[⬇ StickExplainer-Windows-v1.0.11.zip](https://github.com/kefirman9000/stick-explainer/raw/main/releases/StickExplainer-Windows-v1.0.11.zip)** — unzip it anywhere, then follow the steps below. Newer versions arrive through the app's ⟳ Update button.
+**[⬇ StickExplainer-Windows-v1.0.12.zip](https://github.com/kefirman9000/stick-explainer/raw/main/releases/StickExplainer-Windows-v1.0.12.zip)** — unzip it anywhere, then follow the steps below. Newer versions arrive through the app's ⟳ Update button.
 
 ## How to use it (Windows)
 
