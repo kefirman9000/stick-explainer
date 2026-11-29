@@ -358,6 +358,134 @@ def fmt_value(v, unit=""):
     return t + (" " + unit if unit else "")
 
 
+def photo_style(p, props, style):
+    """framed | polaroid | full for one photo. 'mixed' rotates through them so photos don't all look alike;
+    full screen only for a landscape photo that is the slide's only graphic."""
+    want = (style or {}).get("photo_style", "mixed")
+    try:
+        with Image.open(p.get("_path")) as im:
+            aspect = im.width / max(1, im.height)
+    except Exception:
+        aspect = 1.0
+    others = [q for q in props if q is not p and (q.get("name") or "").lower() in BIG_PANELS]
+    can_full = aspect >= 1.25 and not others and not p.get("_part")
+    if want in ("framed", "polaroid"):
+        return want
+    if want == "full":
+        return "full" if can_full else "polaroid"
+    h = int(hashlib.md5(str(p.get("_path") or p.get("query")).encode()).hexdigest()[:6], 16) % 10
+    if h < 3 and can_full:
+        return "full"
+    return "polaroid" if h < 6 else "framed"
+
+
+def _credit_strip(img, d, text, x1, y1, family, S, maxw):
+    fc = get_font(17 * S, family, False)
+    text = fit_credit(d, text, fc, maxw)
+    tw = d.textlength(text, font=fc)
+    box = (int(x1 - tw - 24 * S), int(y1 - 30 * S), int(x1), int(y1))
+    region = img.crop(box).convert("RGBA")
+    img.paste(Image.alpha_composite(region, Image.new("RGBA", region.size, (0, 0, 0, 120))).convert("RGB"), box[:2])
+    d.text((x1 - 12 * S, y1 - 15 * S), text, font=fc, fill="#ffffff", anchor="rm")
+
+
+@lru_cache(maxsize=16)
+def _polaroid_card(path, S, angle, caption, credit, family, show_credit):
+    """A tilted instant photo with a soft shadow, the caption handwritten on its white strip (RGBA, cached:
+    the same card is reused for every animation frame)."""
+    ph = Image.open(path).convert("RGB")
+    maxw, maxh = 760 * S, 500 * S
+    r = min(maxw / ph.width, maxh / ph.height)
+    ph = ph.resize((max(1, int(ph.width * r)), max(1, int(ph.height * r))), Image.LANCZOS)
+    side, bottom = 24 * S, (112 if caption else 70) * S
+    cw, ch = ph.width + side * 2, ph.height + side + bottom
+    card = Image.new("RGB", (cw, ch), "#fdfcf8")
+    card.paste(ph, (side, side))
+    cd = ImageDraw.Draw(card)
+    cd.rectangle([0, 0, cw - 1, ch - 1], outline="#e2ded3", width=max(1, S))
+    if credit and show_credit:
+        from .commons import short_credit
+        _credit_strip(card, cd, short_credit(credit), side + ph.width, side + ph.height, "", S, ph.width * 0.92)
+    if caption:
+        hand = "Hand (Segoe Print)"
+        f, lines, size = fit_text(cd, caption, hand, cw - 2 * side, 2, int(36 * S), int(24 * S), bold=False)
+        lh = size * 1.15
+        y = side + ph.height + bottom / 2 - lh * (len(lines) - 1) / 2
+        for k, l in enumerate(lines):
+            cd.text((cw / 2, y + lh * k), l, font=f, fill="#3a3a3a", anchor="mm")
+    pad = 40 * S
+    out = Image.new("RGBA", (cw + pad * 2, ch + pad * 2), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", out.size, (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).rectangle([pad + 10 * S, pad + 16 * S, pad + cw + 10 * S, pad + ch + 16 * S],
+                                     fill=(0, 0, 0, 90))
+    out = Image.alpha_composite(out, shadow.filter(ImageFilter.GaussianBlur(12 * S)))
+    out.paste(card, (pad, pad))
+    return out.rotate(angle, resample=Image.BICUBIC, expand=True)
+
+
+def _polaroid(img, x, cy, p, family, theme, S, W, show_credit=True):
+    path = p.get("_path")
+    if not path:
+        return
+    caption = str(p.get("label") or p.get("_caption") or "")
+    angle = ((int(hashlib.md5(path.encode()).hexdigest()[:4], 16) % 7) - 3) * 1.2 or 2.0
+    card = _polaroid_card(path, S, angle, caption, str(p.get("_credit") or ""), family, show_credit)
+    x0 = int(max(20 * S, min(W - card.width - 20 * S, x - card.width / 2)))
+    img.paste(card, (x0, int(cy - card.height / 2)), card)
+
+
+@lru_cache(maxsize=8)
+def _fullscreen_base(path, W, H):
+    """The photo filling the frame, with soft shading top and bottom so text stays readable (cached)."""
+    ph = Image.open(path).convert("RGB")
+    r = max(W / ph.width, H / ph.height)
+    ph = ph.resize((int(ph.width * r + 1), int(ph.height * r + 1)), Image.LANCZOS)
+    left, top = (ph.width - W) // 2, (ph.height - H) // 3
+    base = ph.crop((left, top, left + W, top + H)).convert("RGBA")
+    grad = Image.new("L", (1, 256))
+    for yy in range(256):
+        t = yy / 255
+        grad.putpixel((0, yy), int(150 * max(0, 1 - t / 0.28) ** 1.6 + 190 * max(0, (t - 0.62) / 0.38) ** 1.4))
+    shade = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    shade.putalpha(grad.resize((W, H), Image.BICUBIC))
+    return Image.alpha_composite(base, shade).convert("RGB")
+
+
+def _fullscreen_slide(p, caption, section, style, theme, family, S, W, H, W0, H0, out_path):
+    """Documentary look: the photo fills the frame; headline on top, caption and credit at the bottom — all
+    inside the area the camera push never crops."""
+    img = _fullscreen_base(p["_path"], W, H).copy()
+    d = ImageDraw.Draw(img)
+    top_y = 60 * S
+    if section and style.get("show_section", True):
+        fs = get_font(26 * S, family, True)
+        txt = section.upper()
+        tw = d.textlength(txt, font=fs)
+        d.rounded_rectangle([44 * S, 30 * S, 44 * S + tw + 40 * S, 72 * S], radius=21 * S, fill=theme["accent"])
+        d.text((64 * S, 51 * S), txt, font=fs, fill=theme["bg"] if _is_dark(theme["accent"]) else "#1d1d1f",
+               anchor="lm")
+        top_y = 96 * S
+    if caption:
+        f, lines, size = fit_text(d, caption, family, W * 0.86, 2, int(76 * S), int(42 * S))
+        lh = size * 1.18
+        for i, l in enumerate(lines):
+            for dx, dy in ((3, 4), (0, 2)):  # a soft drop shadow so white text reads on any photo
+                d.text((W / 2 + dx * S, top_y + lh * i + lh / 2 + dy * S), l, font=f, fill="#000000", anchor="mm")
+            d.text((W / 2, top_y + lh * i + lh / 2), l, font=f, fill="#ffffff", anchor="mm")
+    cap = str(p.get("label") or p.get("_caption") or "")
+    if cap:
+        fc, lines, size = fit_text(d, cap, family, W * 0.5, 2, int(38 * S), int(26 * S), bold=False)
+        lh = size * 1.2
+        base = H * 0.905
+        for k, l in enumerate(lines):
+            d.text((W * 0.085, base - lh * (len(lines) - 1 - k)), l, font=fc, fill="#ffffff", anchor="ls")
+    if p.get("_credit") and style.get("credits_on_screen", True):
+        from .commons import short_credit
+        _credit_strip(img, d, short_credit(p["_credit"]), W * 0.915, H * 0.915, family, S, W * 0.4)
+    _watermark(img, d, style, theme, family, S, W, H)
+    return _finish(img, W0, H0, out_path)
+
+
 def _photo(pen, d, img, x, cy, p, family, theme, S, W, show_credit=True):
     path = p.get("_path")
     if not path:
@@ -540,6 +668,13 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
     section = (slide.get("section") or "").strip()
     show_caption = style.get("show_captions", True) and caption
 
+    all_props = [p for p in (slide.get("props") or []) if isinstance(p, dict)][:4]
+    fullp = next((p for p in all_props if (p.get("name") or "") == "photo" and p.get("_path")
+                  and photo_style(p, all_props, style) == "full"), None) if background is None else None
+    if fullp is not None:
+        return _fullscreen_slide(fullp, caption if show_caption else "", section, style, theme, family, S, W, H,
+                                 W0, H0, out_path)
+
     if background is not None:
         bg = background.convert("RGB")
         r = max(W / bg.width, H / bg.height)
@@ -624,8 +759,12 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
             continue
         if name == "photo":
             if p.get("_path"):
-                _safe(_photo, pen, d, img, x, 560 * S, p, family, theme, S, W,
-                      show_credit=style.get("credits_on_screen", True))
+                if photo_style(p, props, style) == "polaroid":
+                    _safe(_polaroid, img, x, 575 * S, p, family, theme, S, W,
+                          show_credit=style.get("credits_on_screen", True))
+                else:
+                    _safe(_photo, pen, d, img, x, 560 * S, p, family, theme, S, W,
+                          show_credit=style.get("credits_on_screen", True))
             elif style.get("preview"):
                 _safe(_sign, pen, d, x, 560 * S, "Real picture: " + str(p.get("query") or "?"), family, theme, S, W)
             continue

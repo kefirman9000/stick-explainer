@@ -34,7 +34,9 @@ DEFAULTS = {
     "wiki_images": True,          # pictures from the topic's Wikipedia article (free for monetized videos only)
     "wiki_images_every": 2,       # at most one slide in N gets one
     "photo_allow_sa": False,      # also allow CC BY-SA pictures (off: public domain, CC0, CC BY only)
-    "photo_captions": True,       # a short caption under each photo saying what it shows
+    "photo_captions": True,
+    "photo_style": "mixed",       # mixed | framed | polaroid | full — how photos are shown
+    "picture_amount": "some",     # some | lots — lots: plain slides also get a matching real photo       # a short caption under each photo saying what it shows
     "credits_on_screen": True,    # each picture's credit in the corner of the photo itself
     "open_question": False, "no_filler": True,   # start with a question; drop "stay tuned" lines
     "emphasis": True, "analogies": True, "recap": True, "kinetic": True,
@@ -120,7 +122,8 @@ def style_from(settings, project=None):
                                    "show_section", "ground_line", "wobble")}
     for k in ("host_looks", "use_host_looks", "show_host_names", "watermark", "channel_name", "logo_path",
               "section_colors", "backdrop", "texture", "balanced", "combine_qa",
-              "auto_visuals", "icons", "kinetic", "credits_on_screen"):
+              "auto_visuals", "icons", "kinetic", "credits_on_screen",
+              "photo_style"):
         if k in settings:
             st[k] = settings[k]
     if project is not None:
@@ -170,6 +173,38 @@ def camera_filter(W, H, dur, cam=None, slow=False):
         x, y = f"(iw-{Wd})/2", f"(ih-{Hd})/2"
     return (f"scale=w='trunc({Wd}*{z}/2)*2':h='trunc({Hd}*{z}/2)*2':eval=frame:flags=bicubic,"
             f"crop={Wd}:{Hd}:x='{x}':y='{y}',scale={W}:{H}:flags=lanczos")
+
+
+def add_more_pictures(project, slides, s, out_dir, credits, log=print, check=None):
+    """'Lots of pictures': plain slides get a real photo found with their headline and the video's topic —
+    free for monetized videos like every picture, never on two slides in a row."""
+    from . import commons
+    topic = project.get("topic") or project.get("title", "")
+
+    def has_photo(i):
+        return 0 <= i < len(slides) and any(p.get("name") == "photo" and p.get("_path")
+                                            for p in slides[i].get("props") or [])
+    n = 0
+    for i, sl in enumerate(slides):
+        if commons.slide_busy(sl) or has_photo(i - 1) or has_photo(i + 1):
+            continue
+        q = commons.search_query(sl, topic)
+        if not q:
+            continue
+        if check:
+            check()
+        path, credit, page = commons.fetch_photo(q, os.path.join(out_dir, "photos"), lambda m: None)
+        if not path:
+            continue
+        sl["props"] = [{"name": "photo", "query": q, "_path": path, "_credit": credit, "_auto": True,
+                        "_caption": commons.LAST_CAPTION.get(q, "") if s.get("photo_captions", True) else ""}]
+        for f in sl.get("figures") or []:
+            f.pop("position", None)
+        credits.append(f"{q}: {credit} {page}".strip())
+        n += 1
+    if n:
+        log(f"Added {n} more picture(s) to plain slides")
+    return n
 
 
 def add_article_pictures(project, slides, s, out_dir, credits, log=print):
@@ -365,6 +400,8 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     if s.get("real_pictures") and s.get("wiki_images", True) and not project.get("own_script"):
         check()
         add_article_pictures(project, slides, s, out_dir, credits, log)
+    if s.get("real_pictures") and s.get("picture_amount", "some") == "lots":
+        add_more_pictures(project, slides, s, out_dir, credits, log, check)
     if credits:
         log(f"Real pictures: {len(credits)} found on Wikimedia Commons")
     with open(os.path.join(out_dir, "picture_licenses.txt"), "w", encoding="utf-8") as f:

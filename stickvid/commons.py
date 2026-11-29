@@ -247,6 +247,26 @@ def _words(text):
     return {w for w in re.findall(r"[a-z]{4,}", (text or "").lower()) if w not in STOP}
 
 
+def slide_busy(sl):
+    """Already has a chart, diagram, board or photo (or is a special slide): leave it alone."""
+    from .slide import BIG_PANELS
+    from .diagrams import resolve
+    if sl.get("_endscreen") or sl.get("_combined") or sl.get("visual") == "comfy":
+        return True
+    return any((p.get("name") or "").lower() in BIG_PANELS or resolve((p.get("name") or "").lower())
+               for p in sl.get("props") or [] if isinstance(p, dict))
+
+
+def search_query(slide, topic):
+    """A picture search for a plain slide: its headline's key words plus the video's topic."""
+    cap = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", slide.get("caption") or "") if w.lower() not in STOP]
+    top = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", topic or "") if w.lower() not in STOP]
+    if not cap:
+        return ""
+    words = list(dict.fromkeys(cap[:3] + [w for w in top[:2] if w.lower() not in {c.lower() for c in cap}]))
+    return " ".join(words)
+
+
 def assign(slides, images, max_share=3):
     """Which picture goes on which slide: [(slide index, image)]. Each picture on the slide whose words match
     its caption best, at most one per slide, never on two slides in a row, at most one slide in `max_share`.
@@ -254,11 +274,7 @@ def assign(slides, images, max_share=3):
     from .slide import BIG_PANELS
     from .diagrams import resolve
 
-    def busy(sl):
-        if sl.get("_endscreen") or sl.get("_combined") or sl.get("visual") == "comfy":
-            return True
-        return any((p.get("name") or "").lower() in BIG_PANELS or resolve((p.get("name") or "").lower())
-                   for p in sl.get("props") or [] if isinstance(p, dict))
+    busy = slide_busy
     sw = [_words(f"{s.get('caption', '')} {s.get('narration', '')}") for s in slides]
     pairs = []
     for k, img in enumerate(images):

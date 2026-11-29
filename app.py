@@ -517,6 +517,8 @@ class App(tk.Tk):
         ttk.Checkbutton(chk, text="Real photos from Wikimedia", variable=self.pics_on).pack(side="left")
         ttk.Checkbutton(chk, text="Pictures from the Wikipedia article", variable=self.wiki_on).pack(side="left",
                                                                                                padx=(16, 0))
+        self.lots_on = tk.BooleanVar(value=self.s.get("picture_amount", "some") == "lots")
+        ttk.Checkbutton(chk, text="Lots of pictures", variable=self.lots_on).pack(side="left", padx=(16, 0))
         ttk.Checkbutton(chk, text="Animated figures", variable=self.anim_on).pack(side="left", padx=(16, 0))
         ttk.Checkbutton(chk, text="Camera moves", variable=self.cam_on).pack(side="left", padx=(16, 0))
         ttk.Label(chk, text="   ·  everything else is on the other tabs", foreground=theme.MUTED).pack(side="left")
@@ -1991,6 +1993,20 @@ class App(tk.Tk):
                                  "most one slide in", variable=self.wiki_on).pack(side="left")
         self.wiki_every = tk.IntVar(value=int(self.s.get("wiki_images_every", 2)))
         ttk.Spinbox(wr, from_=1, to=10, textvariable=self.wiki_every, width=3).pack(side="left", padx=4)
+        pr = ttk.Frame(b)
+        pr.pack(anchor="w", pady=(6, 0))
+        if not hasattr(self, "lots_on"):
+            self.lots_on = tk.BooleanVar(value=self.s.get("picture_amount", "some") == "lots")
+        ttk.Checkbutton(pr, text="Lots of pictures — plain slides also get a real photo that matches them",
+                        variable=self.lots_on).pack(side="left")
+        ttk.Label(pr, text="Photo style").pack(side="left", padx=(24, 6))
+        self.PHOTO_STYLES = {"Mixed (recommended)": "mixed", "Taped frame": "framed", "Polaroid": "polaroid",
+                             "Full screen": "full"}
+        self.photo_style_var = tk.StringVar(value=next((k for k, v in self.PHOTO_STYLES.items()
+                                                        if v == self.s.get("photo_style", "mixed")),
+                                                       "Mixed (recommended)"))
+        ttk.Combobox(pr, textvariable=self.photo_style_var, values=list(self.PHOTO_STYLES), state="readonly",
+                     width=20).pack(side="left")
         self.cap_photo_on = tk.BooleanVar(value=self.s.get("photo_captions", True))
         ttk.Checkbutton(b, text="Caption under each photo saying what it shows (from its Wikimedia description)",
                         variable=self.cap_photo_on).pack(anchor="w", pady=(2, 0))
@@ -2812,6 +2828,8 @@ class App(tk.Tk):
             s["photo_allow_sa"] = self.sa_on.get()
             s["credits_on_screen"] = self.cred_on.get()
             s["photo_captions"] = self.cap_photo_on.get()
+            s["picture_amount"] = "lots" if self.lots_on.get() else "some"
+            s["photo_style"] = self.PHOTO_STYLES.get(self.photo_style_var.get(), "mixed")
             try:
                 s["wiki_images_every"] = max(1, int(self.wiki_every.get()))
             except (tk.TclError, ValueError):
