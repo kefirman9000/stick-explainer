@@ -646,6 +646,48 @@ Return JSON: {{"topics": [{{"title": "the video title", "hook": "one sentence on
     return out
 
 
+IDEA_ANGLES = {
+    "Mixed": "a good mix of angles: basics, surprising facts, history, how it works, myths, comparisons",
+    "Beginner basics": "beginner-friendly explainers that each answer one clear question",
+    "Deep dives": "in-depth deep dives into one specific part, mechanism or case",
+    "History & stories": "true stories, key events and the people behind them",
+    "Myths & mistakes": "common myths, misconceptions and mistakes, and the truth behind them",
+    "Comparisons & top lists": "comparisons (X vs Y) and ranked lists",
+    "A series in order": "a series that builds step by step, from the basics to advanced, in watching order",
+}
+
+
+def ideas_from_topic(llm, topic, n=10, angle="Mixed", avoid=(), log=print, cancel=None):
+    """Many distinct video ideas inside one topic, for a batch. Returns [{"title", "hook"}] without repeats."""
+    how = IDEA_ANGLES.get(angle, IDEA_ANGLES["Mixed"])
+    user = f"""Topic: {topic}
+
+Suggest {n} different long-form explainer video ideas within this topic, as {how}.
+Rules:
+- Every idea must be its own video: no two ideas may cover the same question or overlap heavily.
+- Each title is specific and clickable (not just the topic name), under 70 characters, no clickbait lies.
+- Each must have enough real, factual material for a 10-20 minute video.
+{('- Do not repeat or rephrase any of these existing videos: ' + '; '.join(avoid)) if avoid else ''}
+Return JSON: {{"ideas": [{{"title": "the video title", "hook": "one sentence on what the viewer will learn"}}]}}"""
+    data = llm.chat_json("You are a YouTube content strategist who plans video series. Reply with JSON only.",
+                         user, log=log, cancel=cancel)
+    if isinstance(data, dict):
+        raw = data.get("ideas") or data.get("topics") or next((v for v in data.values() if isinstance(v, list)), [])
+    else:
+        raw = data if isinstance(data, list) else []
+    out, seen = [], {re.sub(r"\W+", " ", a.lower()).strip() for a in avoid}
+    for t in raw:
+        title = str(t.get("title", "") if isinstance(t, dict) else t).strip().strip('"')
+        if not title:
+            continue
+        key = re.sub(r"\W+", " ", title.lower()).strip()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"title": title, "hook": str(t.get("hook", "")).strip() if isinstance(t, dict) else ""})
+    return out[:n]
+
+
 SPEAKER_LINE = re.compile(r"^\s*([A-Z][\w .'-]{0,24}):\s+(.+)$")
 
 

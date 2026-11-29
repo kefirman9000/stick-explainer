@@ -142,6 +142,9 @@ class App(tk.Tk):
             self.after(2500, self._offer_selftest)
 
     # ------------------------------------------------------------ helpers
+    def _px(self, n):
+        return int(n * theme.ui_scale(self))
+
     def _scaled(self, w, h):
         k = theme.ui_scale(self)
         return f"{min(int(w * k), self.winfo_screenwidth() - 40)}x{min(int(h * k), self.winfo_screenheight() - 80)}"
@@ -380,9 +383,15 @@ class App(tk.Tk):
         ttk.Checkbutton(o2, text="Fact-check the script", variable=self.fc_on).pack(side="left", padx=(24, 0))
         ttk.Checkbutton(o2, text="Check the outline first", variable=self.review_on).pack(side="left",
                                                                                            padx=(16, 0))
-        self.extras_on = tk.BooleanVar(value=self.s.get("make_shorts", True))
-        ttk.Checkbutton(o2, text="Also make a thumbnail and 3 Shorts", variable=self.extras_on).pack(
-            side="left", padx=(16, 0))
+        self.easy_thumb = tk.BooleanVar(value=self.s.get("make_thumbnail", True))
+        self.extras_on = tk.BooleanVar(value=self.s.get("make_shorts", True))  # Shorts
+        ttk.Checkbutton(o2, text="Thumbnail", variable=self.easy_thumb).pack(side="left", padx=(16, 0))
+        ttk.Checkbutton(o2, text="3 Shorts", variable=self.extras_on).pack(side="left", padx=(12, 0))
+        # same switches as the Render tab, kept in step both ways
+        self.easy_thumb.trace_add("write", lambda *a: hasattr(self, "thumb_on") and
+                                  self.thumb_on.get() != self.easy_thumb.get() and self.thumb_on.set(self.easy_thumb.get()))
+        self.extras_on.trace_add("write", lambda *a: hasattr(self, "shorts_on") and
+                                 self.shorts_on.get() != self.extras_on.get() and self.shorts_on.set(self.extras_on.get()))
         ttk.Label(o2, text="Upload to YouTube", font=big).pack(side="left", padx=(24, 8))
         self.auto_up = tk.StringVar(value=self.s.get("auto_upload", "Don't upload"))
         ttk.Combobox(o2, textvariable=self.auto_up, state="readonly", width=16, font=big,
@@ -452,13 +461,13 @@ class App(tk.Tk):
             v1, v2 = tts.LANGUAGE_VOICES.get(lang, (v1, v2))
         return {"minutes": int(self.easy_len.get().split()[0]), "duo": self.easy_fmt.get().startswith("Two"),
                 "voice": v1, "voice2": v2, "language": lang, "factcheck": self.fc_on.get(),
-                "extras": self.extras_on.get(), "upload": self.auto_up.get(), "review": self.review_on.get()}
+                "thumb": self.easy_thumb.get(), "shorts": self.extras_on.get(), "upload": self.auto_up.get(), "review": self.review_on.get()}
 
     def make_video_job(self, text, opts, settings, step, prog, cancel):
         """Everything from a box of text to a finished (and optionally uploaded) video. Runs in a thread."""
         kind, _ = self._easy_kind(text)
-        settings = dict(settings, voice=opts["voice"], voice2=opts["voice2"], make_thumbnail=opts["extras"],
-                        make_shorts=opts["extras"])
+        settings = dict(settings, voice=opts["voice"], voice2=opts["voice2"], make_thumbnail=opts.get("thumb", True),
+                        make_shorts=opts.get("shorts", False))
         hosts = ["Alex", "Sam"] if opts["duo"] else ["Narrator"]
         step("Step 1 of 3 — getting the AI writer ready…")
         llm = script_gen.Ollama(settings.get("ollama_url", "http://localhost:11434"))
@@ -491,7 +500,7 @@ class App(tk.Tk):
         if opts["upload"] in youtube.PRIVACY + ["scheduled"]:
             step("Uploading to YouTube…")
             yt = self._youtube(settings)
-            res["links"] = self._upload(yt, proj, res, opts["upload"], opts["extras"],
+            res["links"] = self._upload(yt, proj, res, opts["upload"], opts.get("shorts", False),
                                         lambda f: prog(0.95 + 0.05 * f), cancel)
         prog(1.0)
         return res
@@ -1527,6 +1536,10 @@ class App(tk.Tk):
         xf.grid(row=6, column=1, sticky="w", padx=6)
         self.thumb_on = tk.BooleanVar(value=self.s.get("make_thumbnail", True))
         self.shorts_on = tk.BooleanVar(value=self.s.get("make_shorts", True))
+        self.thumb_on.trace_add("write", lambda *a: self.easy_thumb.get() != self.thumb_on.get() and
+                                self.easy_thumb.set(self.thumb_on.get()))
+        self.shorts_on.trace_add("write", lambda *a: self.extras_on.get() != self.shorts_on.get() and
+                                 self.extras_on.set(self.shorts_on.get()))
         self.shorts_n = tk.IntVar(value=int(self.s.get("shorts_count", 3)))
         ttk.Checkbutton(xf, text="Make a thumbnail", variable=self.thumb_on).pack(side="left")
         ttk.Checkbutton(xf, text="Make Shorts:", variable=self.shorts_on).pack(side="left", padx=(16, 4))
@@ -1645,7 +1658,26 @@ class App(tk.Tk):
         ttk.Label(f, text="One topic or link per line. Each video uses the choices on the ★ Easy tab "
                           "(length, who talks, voice, language, Shorts, YouTube upload).",
                   foreground=theme.MUTED).pack(anchor="w", pady=(2, 6))
-        self.batch_in = tk.Text(f, height=6, wrap="word", font=(theme.FAMILY, 10))
+        idf = ttk.LabelFrame(f, text="💡 Ideas from a topic — type a topic, get a whole batch of different videos",
+                             padding=10)
+        idf.pack(fill="x", pady=(0, 10))
+        ttk.Label(idf, text="Topic").pack(side="left")
+        self.idea_topic = tk.StringVar(value=self.s.get("idea_topic", ""))
+        ent = ttk.Entry(idf, textvariable=self.idea_topic, width=38)
+        ent.pack(side="left", padx=(6, 14))
+        ent.bind("<Return>", lambda e: self.batch_topic_ideas())
+        ttk.Label(idf, text="How many").pack(side="left")
+        self.idea_n = tk.IntVar(value=int(self.s.get("idea_count", 10)))
+        ttk.Spinbox(idf, from_=2, to=30, textvariable=self.idea_n, width=4).pack(side="left", padx=(6, 14))
+        ttk.Label(idf, text="Angle").pack(side="left")
+        self.idea_angle = tk.StringVar(value=self.s.get("idea_angle", "Mixed"))
+        ttk.Combobox(idf, textvariable=self.idea_angle, values=list(script_gen.IDEA_ANGLES), state="readonly",
+                     width=22).pack(side="left", padx=(6, 14))
+        ttk.Button(idf, text="Suggest ideas", style="Accent.TButton", command=self.batch_topic_ideas).pack(
+            side="left")
+
+        ttk.Label(f, text="Or type your own: one topic or link per line", foreground=theme.MUTED).pack(anchor="w")
+        self.batch_in = tk.Text(f, height=5, wrap="word", font=(theme.FAMILY, 10))
         self.batch_in.pack(fill="x")
         r = ttk.Frame(f)
         r.pack(fill="x", pady=6)
@@ -1710,6 +1742,88 @@ class App(tk.Tk):
                 self.batch_items.append({"text": i["title"], "status": "waiting"})
             self.batch_refresh()
         self.run_bg("Thinking of ideas", work, done)
+
+    def batch_topic_ideas(self):
+        topic = self.idea_topic.get().strip()
+        if not topic:
+            messagebox.showinfo("Ideas", "Type a topic first, e.g. “Ancient Rome”, “personal finance” or “black holes”.")
+            return
+        try:
+            n = max(2, min(30, int(self.idea_n.get())))
+        except (tk.TclError, ValueError):
+            n = 10
+        angle = self.idea_angle.get()
+        self.s.update(idea_topic=topic, idea_count=n, idea_angle=angle)
+        url = self.ollama_url.get().strip()
+        avoid = ([it["text"] for it in self.batch_items] + getattr(self, "_shown_ideas", []))[-60:]
+
+        def work():
+            llm = script_gen.Ollama(url)
+            llm.auto_model(self.model_var.get().strip(), log=self.log)
+            ideas = script_gen.ideas_from_topic(llm, topic, n, angle, avoid, log=self.log)
+            if len(ideas) < n:  # small models sometimes stop short: ask once more for the rest
+                more = script_gen.ideas_from_topic(llm, topic, n - len(ideas), angle,
+                                                   avoid + [i["title"] for i in ideas], log=self.log)
+                ideas += more
+            return ideas[:n]
+        self.run_bg(f"Thinking of {n} video ideas about {topic}", work, self._pick_ideas)
+
+    def _pick_ideas(self, ideas):
+        if not ideas:
+            messagebox.showinfo("Ideas", "The AI writer didn't come up with ideas. Is Ollama running? Try again.")
+            return
+        self._shown_ideas = (getattr(self, "_shown_ideas", []) + [i["title"] for i in ideas])[-60:]
+        win = tk.Toplevel(self)
+        win.title(f"{len(ideas)} video ideas")
+        win.geometry(self._scaled(900, 560))
+        win.transient(self)
+        ttk.Label(win, text="Untick any you don't want, then add them to the batch.", style="H.TLabel").pack(
+            anchor="w", padx=14, pady=(14, 6))
+        outer = ttk.Frame(win)
+        outer.pack(fill="both", expand=True, padx=14)
+        cv = tk.Canvas(outer, highlightthickness=0, background=theme.BG)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+        inner = ttk.Frame(cv)
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        wid = cv.create_window((0, 0), window=inner, anchor="nw")
+        cv.bind("<Configure>", lambda e: cv.itemconfigure(wid, width=e.width))
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        cv.bind_all("<MouseWheel>", lambda e: cv.yview_scroll(int(-e.delta / 120), "units"))
+        win.bind("<Destroy>", lambda e: cv.unbind_all("<MouseWheel>") if e.widget is win else None)
+        picks = []
+        for k, idea in enumerate(ideas):
+            var = tk.BooleanVar(value=True)
+            row = ttk.Frame(inner, padding=(0, 4))
+            row.pack(fill="x")
+            ttk.Checkbutton(row, text=f"{k + 1}.  {idea['title']}", variable=var).pack(anchor="w")
+            if idea.get("hook"):
+                ttk.Label(row, text=idea["hook"], foreground=theme.MUTED, wraplength=self._px(800)).pack(
+                    anchor="w", padx=(30, 0))
+            picks.append((var, idea))
+        bar = ttk.Frame(win, padding=14)
+        bar.pack(fill="x")
+
+        def set_all(v):
+            for var, _ in picks:
+                var.set(v)
+
+        def add(start=False):
+            chosen = [i for var, i in picks if var.get()]
+            self.batch_items += [{"text": i["title"], "status": "waiting"} for i in chosen]
+            self.batch_refresh()
+            win.destroy()
+            self.log(f"Added {len(chosen)} ideas to the batch.")
+            if start and chosen:
+                self.batch_start()
+        ttk.Button(bar, text="All", style="Small.TButton", command=lambda: set_all(True)).pack(side="left")
+        ttk.Button(bar, text="None", style="Small.TButton", command=lambda: set_all(False)).pack(side="left", padx=6)
+        ttk.Button(bar, text="Add and start the batch", style="Accent.TButton",
+                   command=lambda: add(True)).pack(side="right")
+        ttk.Button(bar, text="Add to batch", command=add).pack(side="right", padx=8)
+        ttk.Button(bar, text="More ideas…", command=lambda: (win.destroy(), self.batch_topic_ideas())).pack(
+            side="right")
 
     def batch_remove(self):
         for i in sorted(self.batch_list.curselection(), reverse=True):

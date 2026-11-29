@@ -13,7 +13,7 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
   - **Your own script, read as written.** Write `Sam: line` to make it a conversation.
 - **Any length:** long videos are planned as an outline first, then written one section at a time, so 30-60+ minute videos stay on track. If a small model writes too little, it is asked to expand.
 - **Formats:** a single narrator, two hosts talking, or three hosts. Each host gets their own voice.
-- **Stick figure slides drawn by code:** 22 poses, 9 expressions, 60+ props (charts, money, globe, lightbulb and more), whiteboards with bullet points, big numbers, signs, and speech and thought bubbles. They're fast, consistent and don't need a GPU. There are four themes: Paper, Whiteboard, Chalkboard and Night.
+- **Stick figure slides drawn by code:** 22 poses, 9 expressions, 60+ props (charts, money, globe, lightbulb and more), whiteboards with bullet points, big numbers, signs, and speech and thought bubbles. They're fast, consistent and don't need a GPU. Slides have a soft lit background, a floor with shadows, a highlighter-style headline and a new colour for each section. There are eight themes: Paper, Whiteboard, Sunny, Pastel, Mint, Chalkboard, Night and Blueprint.
 - **Optional ComfyUI pictures** for every slide, or only the slides you tick.
 - **Voices (the same choices as Shelf Reader):**
   - **Kokoro:** 23 natural English voices, free, on your PC (★ = best).
@@ -32,10 +32,13 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
 - **ComfyUI video clips (optional):** animates key slides with your own image-to-video workflow, such as Wan 2.2.
 - **YouTube upload:** sends the video with its title, description, chapters, tags, thumbnail and subtitles, plus the Shorts.
 - **Batch mode:** queue many topics or links and let it make (and upload) them one after another, for example overnight.
+- **Ideas from a topic:** type a topic ("Ancient Rome"), choose how many and an angle (basics, deep dives, myths, history, comparisons or a step-by-step series), tick the ideas you like and add them all to the batch.
 - **Start/Stop buttons** for Ollama and ComfyUI, with live status. **Free GPU** unloads their models from graphics memory, and Ollama's model is unloaded automatically before the voice and video steps.
 - **Recurring hosts:** each host keeps the same signature color and item in every video (glasses, cap, top hat, beanie, bow, long hair, ponytail, beard, scarf, headphones, tie or crown), with optional name tags.
 - **Things appear as they're mentioned:** props, chart panels and whiteboard bullets pop in when the narrator says them, with an optional pop sound.
-- **Real charts:** when the script gives real numbers, they're drawn as an actual bar, line or pie chart with the values.
+- **Charts that fit the numbers:** real numbers from the script become the right kind of picture: a big stat for one number, side-by-side cards with "about 3× as much" for two, a timeline for dates, a line for trends, a donut for parts of a whole and sorted bars for rankings. Values like "20 million" or "70–85 million" are understood.
+- **Reads like a narrator:** numbers, years, money, times, Roman numerals (Henry VIII, World War II) and abbreviations are spoken naturally, with pauses that follow the punctuation (the same rules as Shelf Reader). **Show what it'll say** on the Voice tab shows the exact text and pauses.
+- **Thumbnail and Shorts are separate options**, so you can make just a thumbnail.
 - **Real pictures:** maps, places, objects and historical images from Wikimedia Commons (free licenses only, never photos of people), framed on the slide, with the credit shown and added to the description.
 - **Branding:** a 3-second intro with your channel name or logo, an end-screen outro with guides for YouTube's end-screen elements, and a corner watermark.
 - **Title options:** 3 titles and 3 thumbnail texts to pick from, plus alternate thumbnails for YouTube's "Test & compare".
