@@ -13,3 +13,4 @@ crash.log
 youtube_token.json
 client_secret*.json
 batch.json
+uploads.json

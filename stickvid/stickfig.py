@@ -276,12 +276,131 @@ def draw_chair(pen, g, ground_y, accent_light):
     pen.line([(back_x, seat_y), (back_x, seat_y - 0.3 * H)])
 
 
+ACCESSORIES = ["none", "glasses", "cap", "top_hat", "beanie", "bow", "long_hair", "ponytail", "beard", "scarf",
+               "headphones", "tie", "crown"]
+BEHIND_HEAD = {"long_hair", "ponytail"}
+
+
+def _shade(hexc, f):
+    h = hexc.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    r, g, b = (int(min(255, max(0, c + (255 - c) * f if f > 0 else c * (1 + f)))) for c in (r, g, b))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def draw_accessory(pen, g, kind, color, behind=False):
+    """Signature item for a recurring host. Drawn relative to the head; behind=True for hair."""
+    if not kind or kind == "none":
+        return
+    if kind == "long_hair" and not behind:
+        kind = "_fringe"
+    elif (kind in BEHIND_HEAD) != behind:
+        return
+    hx, hy = g["head"]
+    r = g["_head_r"]
+    s = g["_facing"]
+    w = pen.w
+    ink = pen.color
+    light = _shade(color, 0.55)
+    if kind == "glasses":
+        ox, ex, ey = r * 0.22 * s, r * 0.36, -r * 0.12
+        for k in (-1, 1):
+            pen.circle(hx + ox + k * ex, hy + ey, r * 0.2, width=max(2, w * 0.45), color=color)
+        pen.line([(hx + ox - ex + r * 0.2, hy + ey), (hx + ox + ex - r * 0.2, hy + ey)], width=max(2, w * 0.4),
+                 color=color, wob=False)
+    elif kind == "cap":
+        pts = [(hx + math.cos(math.radians(a)) * r * 1.04, hy - r * 0.12 + math.sin(math.radians(a)) * r * 1.0)
+               for a in range(180, 361, 12)]
+        pen.d.polygon(pts, fill=color)
+        pen.line(pts + [pts[0]], width=max(2, w * 0.6), wob=False)
+        brim = [(hx + s * r * 0.6, hy - r * 0.12), (hx + s * r * 1.75, hy - r * 0.02), (hx + s * r * 0.9, hy - r * 0.2)]
+        pen.d.polygon(brim, fill=color)
+        pen.line(brim + [brim[0]], width=max(2, w * 0.6), wob=False)
+        pen.dot(hx, hy - r * 1.1, r * 0.1, color=ink)
+    elif kind == "top_hat":
+        pen.rect(hx - r * 0.62, hy - r * 2.1, hx + r * 0.62, hy - r * 0.78, fill=color, width=max(2, w * 0.6))
+        pen.d.rectangle([hx - r * 0.62, hy - r * 1.05, hx + r * 0.62, hy - r * 0.85], fill=light)
+        pen.line([(hx - r * 1.05, hy - r * 0.78), (hx + r * 1.05, hy - r * 0.78)], width=w)
+    elif kind == "beanie":
+        pts = [(hx + math.cos(math.radians(a)) * r * 1.06, hy - r * 0.25 + math.sin(math.radians(a)) * r * 0.95)
+               for a in range(180, 361, 12)]
+        pen.d.polygon(pts, fill=color)
+        pen.line(pts + [pts[0]], width=max(2, w * 0.6), wob=False)
+        pen.d.rectangle([hx - r * 1.06, hy - r * 0.35, hx + r * 1.06, hy - r * 0.15], fill=light)
+        pen.circle(hx, hy - r * 1.32, r * 0.2, fill=light, width=max(2, w * 0.5))
+    elif kind == "bow":
+        bx, by = hx - s * r * 0.55, hy - r * 0.9
+        for k in (-1, 1):
+            tri = [(bx, by), (bx + k * r * 0.55, by - r * 0.32), (bx + k * r * 0.55, by + r * 0.32)]
+            pen.d.polygon(tri, fill=color)
+            pen.line(tri + [tri[0]], width=max(2, w * 0.5), wob=False)
+        pen.circle(bx, by, r * 0.13, fill=light, width=max(2, w * 0.5))
+    elif kind == "long_hair":
+        pts = []
+        for a in range(-40, 181, 15):  # from the front top, over the head, down the back
+            ang = math.radians(-90 - s * a)
+            pts.append((hx + math.cos(ang) * r * 1.3, hy + math.sin(ang) * r * 1.25))
+        pts += [(hx - s * r * 1.4, hy + r * 1.3), (hx - s * r * 1.2, hy + r * 2.0), (hx - s * r * 0.45, hy + r * 1.8),
+                (hx + s * r * 0.1, hy + r * 0.9)]
+        pen.d.polygon(pts, fill=color)
+        pen.line(pts + [pts[0]], width=max(2, w * 0.5), wob=False)
+    elif kind == "_fringe":
+        outer = [(hx + math.cos(math.radians(a)) * r * 1.06, hy + math.sin(math.radians(a)) * r * 1.06)
+                 for a in range(190, 351, 10)]
+        inner = [(hx + s * r * 0.15 + math.cos(math.radians(a)) * r * 0.8,
+                  hy - r * 0.35 + math.sin(math.radians(a)) * r * 0.45) for a in range(350, 189, -10)]
+        pen.d.polygon(outer + inner, fill=color)
+    elif kind == "ponytail":
+        pts = [(hx - s * r * (0.9 + 0.6 * t), hy - r * 0.5 + r * 1.3 * t * t) for t in [i / 10 for i in range(11)]]
+        pen.line(pts, width=w * 1.8, color=color, wob=False)
+        pen.dot(hx - s * r * 0.95, hy - r * 0.5, r * 0.14, color=light)
+    elif kind == "beard":
+        cx = hx + s * r * 0.12
+        outer = [(cx + math.cos(math.radians(a)) * r * 1.02, hy + math.sin(math.radians(a)) * r * 1.02)
+                 for a in range(5, 176, 10)]
+        y_in = hy + r * 0.55
+        poly = outer + [(cx - r * 0.55, y_in), (cx + r * 0.55, y_in)]
+        pen.d.polygon(poly, fill=color)
+    elif kind == "scarf":
+        nx, ny = g["neck"]
+        pen.line([(nx - r * 0.55, ny + r * 0.05), (nx + r * 0.55, ny + r * 0.05)], width=w * 2.2, color=color)
+        pen.line([(nx - s * r * 0.25, ny + r * 0.1), (nx - s * r * 0.45, ny + r * 1.1)], width=w * 1.8, color=color)
+    elif kind == "headphones":
+        pen.arc(hx, hy - r * 0.05, r * 1.12, r * 1.12, 180, 360, width=w * 1.2, color=color)
+        for k in (-1, 1):
+            pen.d.rounded_rectangle([hx + k * r * 1.12 - r * 0.22, hy - r * 0.25, hx + k * r * 1.12 + r * 0.22,
+                                     hy + r * 0.3], radius=r * 0.1, fill=color, outline=ink, width=max(2, int(w * 0.4)))
+    elif kind == "tie":
+        nx, ny = g["neck"]
+        hipx, hipy = g["hip"]
+        L = math.hypot(hipx - nx, hipy - ny)
+        ux, uy = (hipx - nx) / L, (hipy - ny) / L
+        px, py = -uy, ux
+        top = (nx + ux * r * 0.15, ny + uy * r * 0.15)
+        tip = (nx + ux * L * 0.55, ny + uy * L * 0.55)
+        wid = r * 0.28
+        poly = [top, (top[0] + px * wid, top[1] + py * wid), tip, (top[0] - px * wid, top[1] - py * wid)]
+        pen.d.polygon(poly, fill=color)
+        pen.line(poly + [poly[0]], width=max(2, w * 0.4), wob=False)
+    elif kind == "crown":
+        base = hy - r * 0.85
+        pts = [(hx - r * 0.7, base), (hx - r * 0.7, base - r * 0.55), (hx - r * 0.35, base - r * 0.25),
+               (hx, base - r * 0.7), (hx + r * 0.35, base - r * 0.25), (hx + r * 0.7, base - r * 0.55),
+               (hx + r * 0.7, base)]
+        pen.d.polygon(pts, fill="#ffd166")
+        pen.line(pts + [pts[0]], width=max(2, w * 0.5), wob=False)
+
+
 def draw_figure(pen, pose, x, ground_y, H, facing="right", expression=None, color=None, accent_light="#ffe1d6",
-                talking=False, blink=False, alt=False, seed=None):
-    """Draws one figure. Pass a fixed seed so animation frames of the same slide only differ where they should."""
+                talking=False, blink=False, alt=False, seed=None, look=None):
+    """Draws one figure. Pass a fixed seed so animation frames of the same slide only differ where they should.
+    look: {"color": "#hex", "accessory": name, "body_color": bool} for a recurring host."""
     g = figure_geometry(pose, x, ground_y, H, facing, alt=alt)
     if seed is None:
         seed = pen.rng.randint(0, 99999)
+    look = look or {}
+    if look.get("body_color") and look.get("color"):
+        color = look["color"]
     face_pen = Pen(pen.d, pen.w, color=color or pen.color, wobble=pen.wobble, seed=seed + 1, bg=pen.bg)
     pen = Pen(pen.d, pen.w, color=color or pen.color, wobble=pen.wobble, seed=seed, bg=pen.bg)
     if g["_chair"]:
@@ -295,8 +414,11 @@ def draw_figure(pen, pose, x, ground_y, H, facing="right", expression=None, colo
     pen.line([g["shoulder"], g["front_elbow"], g["front_hand"]])
     hx, hy = g["head"]
     r = g["_head_r"]
+    acc, acc_color = look.get("accessory"), look.get("color") or "#e4572e"
+    draw_accessory(pen, g, acc, acc_color, behind=True)
     pen.circle(hx, hy, r, fill=pen.bg)
     draw_face(face_pen, hx, hy, r, expr, g["_facing"], talking=talking, blink=blink)
+    draw_accessory(face_pen, g, acc, acc_color, behind=False)
     return g
 
 

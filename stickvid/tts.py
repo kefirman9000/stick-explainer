@@ -184,6 +184,26 @@ def clean_for_speech(text):
     return re.sub(r"\s+", " ", t).strip()
 
 
+def apply_pronunciations(text, table):
+    """table: {"word": "how to say it"} — whole words, case-insensitive."""
+    for word, say in (table or {}).items():
+        word, say = str(word).strip(), str(say).strip()
+        if word and say:
+            text = re.sub(r"(?<![\w])" + re.escape(word) + r"(?![\w])", say, text, flags=re.I)
+    return text
+
+
+def parse_pronunciations(text):
+    """'GIF = jif' lines -> dict."""
+    out = {}
+    for line in (text or "").splitlines():
+        if "=" in line:
+            a, b = line.split("=", 1)
+            if a.strip() and b.strip():
+                out[a.strip()] = b.strip()
+    return out
+
+
 def write_wav(path, audio, sr):
     audio = np.clip(np.asarray(audio, dtype=np.float32).flatten(), -1, 1)
     with wave.open(path, "wb") as w:

@@ -20,11 +20,11 @@ from PIL import Image, ImageTk
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP_DIR)
 
-from stickvid import script_gen, services, sfx, sources, tts, updater, youtube  # noqa: E402
-from stickvid.pipeline import DEFAULTS, render_project, slugify, Cancelled, fmt_ts  # noqa: E402
-from stickvid.slide import render_slide, THEMES  # noqa: E402
+from stickvid import analytics, script_gen, services, sfx, sources, tts, updater, youtube  # noqa: E402
+from stickvid.pipeline import DEFAULTS, render_project, slugify, Cancelled, fmt_ts, style_from  # noqa: E402
+from stickvid.slide import render_slide, THEMES, DEFAULT_LOOKS  # noqa: E402
 from stickvid.fonts import family_names  # noqa: E402
-from stickvid.stickfig import POSES, PROPS, EXPRESSIONS  # noqa: E402
+from stickvid.stickfig import POSES, PROPS, EXPRESSIONS, ACCESSORIES  # noqa: E402
 
 SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
 PROJECTS_DIR = os.path.join(APP_DIR, "projects")
@@ -120,6 +120,7 @@ class App(tk.Tk):
         self._build_look_tab()
         self._build_render_tab()
         self._build_batch_tab()
+        self._build_channel_tab()
         self.status = tk.StringVar(value="Ready")
         bar = ttk.Frame(self)
         bar.pack(fill="x", padx=8, pady=(0, 6))
@@ -365,7 +366,7 @@ class App(tk.Tk):
         ttk.Label(o2, text="Upload to YouTube", font=big).pack(side="left", padx=(24, 8))
         self.auto_up = tk.StringVar(value=self.s.get("auto_upload", "Don't upload"))
         ttk.Combobox(o2, textvariable=self.auto_up, state="readonly", width=16, font=big,
-                     values=["Don't upload", "private", "unlisted", "public"]).pack(side="left")
+                     values=["Don't upload", "private", "unlisted", "public", "scheduled"]).pack(side="left")
 
         b = ttk.Frame(f)
         b.pack(fill="x", pady=10)
@@ -458,7 +459,10 @@ class App(tk.Tk):
                                            settings.get("tone", TONES[0]), "", log=self.log,
                                            progress=lambda p: prog(0.35 * p), cancel=cancel, source=src,
                                            fmt="duo" if opts["duo"] else "narrator", speakers=hosts,
-                                           language=opts["language"], factcheck=opts["factcheck"])
+                                           language=opts["language"], factcheck=opts["factcheck"],
+                                           photos=settings.get("real_pictures", True),
+                                           lessons=settings.get("channel_lessons", "") if settings.get("use_lessons")
+                                           else "")
         folder = os.path.join(PROJECTS_DIR, slugify(proj["title"]))
         self.q.put(("call", lambda: self.set_project(proj, folder)))
         step("Step 3 of 3 — drawing, animating, recording the voice and making the video…")
@@ -466,14 +470,27 @@ class App(tk.Tk):
                              progress=lambda f, m=None: prog(0.35 + 0.6 * f, m), cancel=cancel)
         res["folder"] = folder
         res["project"] = proj
-        if opts["upload"] in youtube.PRIVACY:
+        if opts["upload"] in youtube.PRIVACY + ["scheduled"]:
             step("Uploading to YouTube…")
             yt = self._youtube(settings)
-            res["links"] = youtube.upload_result(yt, proj, res, opts["upload"], shorts=opts["extras"],
-                                                 log=self.log, progress=lambda f: prog(0.95 + 0.05 * f),
-                                                 cancel=cancel)
+            res["links"] = self._upload(yt, proj, res, opts["upload"], opts["extras"],
+                                        lambda f: prog(0.95 + 0.05 * f), cancel)
         prog(1.0)
         return res
+
+    _slot_lock = threading.Lock()
+
+    def _upload(self, yt, proj, res, privacy, shorts, progress, cancel):
+        """Upload now, or at the next free schedule slot (slots are handed out one at a time, also in Batch)."""
+        when = None
+        if privacy == "scheduled":
+            with self._slot_lock:
+                when = youtube.next_slots(self.s, 1)[0]
+                self.s["yt_last_slot"] = when.isoformat()
+            self.q.put(("call", self.save_settings))
+            self.q.put(("call", self.refresh_slot_label))
+        return youtube.upload_result(yt, proj, res, "private" if when else privacy, shorts=shorts, log=self.log,
+                                     progress=progress, cancel=cancel, publish_at=when)
 
     def _youtube(self, settings):
         if self.yt is None:
@@ -826,7 +843,9 @@ class App(tk.Tk):
                                                    aud, tone, ex, log=self.log,
                                                    progress=lambda p: self.progress(p, None), cancel=cancel,
                                                    source=src, fmt=fmt, speakers=hosts, language=lang,
-                                                   factcheck=fc)
+                                                   factcheck=fc, photos=self.s.get("real_pictures", True),
+                                                   lessons=self.s.get("channel_lessons", "")
+                                                   if self.s.get("use_lessons") else "")
 
         def done(proj):
             if not proj:
@@ -860,6 +879,17 @@ class App(tk.Tk):
 
         right = ttk.Frame(f)
         right.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        tr = ttk.Frame(right)
+        tr.pack(fill="x", pady=(0, 6))
+        ttk.Label(tr, text="Video title").pack(side="left")
+        self.vtitle = tk.StringVar()
+        self.vtitle_box = ttk.Combobox(tr, textvariable=self.vtitle, width=48)
+        self.vtitle_box.pack(side="left", padx=4)
+        ttk.Label(tr, text="Thumbnail text").pack(side="left", padx=(8, 0))
+        self.vthumb = tk.StringVar()
+        self.vthumb_box = ttk.Combobox(tr, textvariable=self.vthumb, width=20)
+        self.vthumb_box.pack(side="left", padx=4)
+        ttk.Button(tr, text="Preview thumbnail", command=self.preview_thumb).pack(side="left")
         self.canvas = tk.Label(right, background="#ddd", width=640, height=360)
         self.canvas.pack(anchor="w")
         info = ttk.Frame(right)
@@ -987,9 +1017,9 @@ class App(tk.Tk):
             pass
         s["caption"] = self.cap_var.get()
         s["section"] = self.sec_var.get()
+        s["speaker"] = self.spk_var.get().strip() or s.get("speaker")
         self._collect_settings()
-        style = {k: self.s[k] for k in ("theme", "font", "accent", "show_captions", "show_section",
-                                        "ground_line", "wobble")}
+        style = dict(style_from(dict(DEFAULTS, **self.s), self.project), preview=True)
         img = render_slide(s, style).resize((640, 360), Image.LANCZOS)
         self._preview_img = ImageTk.PhotoImage(img)
         self.canvas.configure(image=self._preview_img, width=640, height=360)
@@ -1135,6 +1165,13 @@ class App(tk.Tk):
             row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
         self.openai_style = tk.StringVar(value=self.s.get("openai_style", ""))
         ttk.Entry(p, textvariable=self.openai_style, width=90).grid(row=6, column=0, columnspan=6, sticky="w")
+        pr = ttk.LabelFrame(f, text="Pronunciation fixes — one per line:  word = how to say it   "
+                                    "(e.g.  GIF = jif,  Nguyen = win,  SQL = sequel)", padding=8)
+        pr.pack(fill="x", pady=(10, 0))
+        self.pron_box = tk.Text(pr, height=4, wrap="none", font=("Consolas", 10))
+        self.pron_box.pack(side="left", fill="x", expand=True)
+        self.pron_box.insert("1.0", "\n".join(f"{k} = {v}" for k, v in (self.s.get("pronunciations") or {}).items()))
+        ttk.Button(pr, text="▶ Test", command=self.test_pron).pack(side="left", padx=6, anchor="n")
         self.cloud_voices = self.s.get("cloud_voice_cache", {})
         self.rebuild_voice_list()
 
@@ -1179,6 +1216,12 @@ class App(tk.Tk):
             self.rebuild_voice_list()
             self.log(f"{tts.CLOUD[pid]['name']}: {len(v)} voices added to the list")
         self.run_bg(f"Loading {tts.CLOUD[pid]['name']} voices", work, done)
+
+    def test_pron(self):
+        table = tts.parse_pronunciations(self.pron_box.get("1.0", "end"))
+        if not table:
+            return
+        self._speak("Here's how I say them: " + ", ".join(tts.apply_pronunciations(w, table) for w in table) + ".")
 
     def hear_voice(self, k=0):
         label = self.voice_labels[k].get()
@@ -1228,6 +1271,9 @@ class App(tk.Tk):
                          ("mixed", "Drawn, plus ComfyUI for slides ticked 'Use ComfyUI'"),
                          ("comfy", "ComfyUI for every slide (slow; caption drawn on top)")]:
             ttk.Radiobutton(b, text=txt, variable=self.img_mode, value=val).pack(anchor="w")
+        self.pics_on = tk.BooleanVar(value=self.s.get("real_pictures", True))
+        ttk.Checkbutton(b, text="Mix in real pictures from Wikimedia Commons (maps, places, objects — free licenses, "
+                                "credits added to the description)", variable=self.pics_on).pack(anchor="w", pady=(6, 0))
         cf = ttk.Frame(b)
         cf.pack(fill="x", pady=(8, 0))
         ttk.Label(cf, text="ComfyUI URL").pack(side="left")
@@ -1349,7 +1395,8 @@ class App(tk.Tk):
         ttk.Button(y, text="Disconnect", command=self.yt_disconnect).pack(side="left")
         ttk.Label(y, textvariable=self.yt_status, foreground="#2a7").pack(side="left", padx=8)
         self.yt_privacy = tk.StringVar(value=self.s.get("yt_privacy", "private"))
-        ttk.Combobox(y, textvariable=self.yt_privacy, values=youtube.PRIVACY, state="readonly", width=9).pack(
+        ttk.Combobox(y, textvariable=self.yt_privacy, values=youtube.PRIVACY + ["scheduled"], state="readonly",
+                     width=10).pack(
             side="right")
         ttk.Button(y, text="⬆ Upload last render", command=self.yt_upload_last).pack(side="right", padx=6)
 
@@ -1399,10 +1446,8 @@ class App(tk.Tk):
         settings, proj, priv = copy.deepcopy(self.s), copy.deepcopy(self.project), self.yt_privacy.get()
 
         def work():
-            return youtube.upload_result(self._youtube(settings), proj, res, priv,
-                                         shorts=bool(res.get("shorts")), log=self.log,
-                                         progress=lambda f: self.progress(f, "Uploading"),
-                                         cancel=self.cancel_flag.is_set)
+            return self._upload(self._youtube(settings), proj, res, priv, bool(res.get("shorts")),
+                                lambda f: self.progress(f, "Uploading"), self.cancel_flag.is_set)
         self.run_bg("Uploading to YouTube", work,
                     lambda links: links and messagebox.showinfo("YouTube", "Uploaded:\n" + "\n".join(links)))
 
@@ -1410,6 +1455,7 @@ class App(tk.Tk):
         if not self.project or not self.project.get("slides"):
             messagebox.showinfo("Render", "Write or open a script first.")
             return
+        self._apply_titles()
         self.apply_slide(quiet=True)
         self.save_project(quiet=True)
         self._collect_settings()
@@ -1585,6 +1631,183 @@ class App(tk.Tk):
                 self.log(f"Batch finished {n} video(s).")
         self.run_bg("Running batch", work, done)
 
+    # ------------------------------------------------------------ tab 7: channel
+    def _build_channel_tab(self):
+        outer = ttk.Frame(self.nb, padding=10)
+        self.nb.add(outer, text="7  Channel")
+        self.tab_channel = outer
+        left = ttk.Frame(outer)
+        left.pack(side="left", fill="both", expand=True)
+        right = ttk.Frame(outer)
+        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
+
+        # hosts
+        h = ttk.LabelFrame(left, text="Recurring hosts — the same look in every video", padding=8)
+        h.pack(fill="x")
+        looks = self.s.get("host_looks") or [dict(x) for x in DEFAULT_LOOKS]
+        while len(looks) < 3:
+            looks.append(dict(DEFAULT_LOOKS[len(looks)]))
+        self.look_vars = []
+        for k in range(3):
+            lk = looks[k]
+            row = ttk.Frame(h)
+            row.pack(fill="x", pady=2)
+            ttk.Label(row, text=f"Host {k + 1}", width=7).pack(side="left")
+            name_lbl = ttk.Label(row, textvariable=self.host_vars[k], width=12, foreground="#555")
+            name_lbl.pack(side="left")
+            col = tk.StringVar(value=lk.get("color", "#1f6feb"))
+            sw = tk.Label(row, text="   ", background=col.get(), relief="groove", width=3)
+            sw.pack(side="left", padx=4)
+
+            def pick(c=col, w=sw):
+                v = colorchooser.askcolor(c.get())[1]
+                if v:
+                    c.set(v)
+                    w.configure(background=v)
+            ttk.Button(row, text="Color…", command=pick).pack(side="left")
+            acc = tk.StringVar(value=lk.get("accessory", "none"))
+            ttk.Combobox(row, textvariable=acc, values=ACCESSORIES, state="readonly", width=11).pack(side="left",
+                                                                                                    padx=6)
+            body = tk.BooleanVar(value=bool(lk.get("body_color")))
+            ttk.Checkbutton(row, text="colored body", variable=body).pack(side="left")
+            self.look_vars.append({"color": col, "accessory": acc, "body_color": body})
+        hr = ttk.Frame(h)
+        hr.pack(fill="x", pady=(4, 0))
+        self.looks_on = tk.BooleanVar(value=self.s.get("use_host_looks", True))
+        self.names_on = tk.BooleanVar(value=self.s.get("show_host_names", False))
+        ttk.Checkbutton(hr, text="Use host looks", variable=self.looks_on).pack(side="left")
+        ttk.Checkbutton(hr, text="Show names under hosts", variable=self.names_on).pack(side="left", padx=10)
+        ttk.Button(hr, text="Preview on current slide", command=lambda: (self.nb.select(self.tab_slides),
+                                                                         self.preview_slide())).pack(side="right")
+
+        # branding
+        b = ttk.LabelFrame(left, text="Branding", padding=8)
+        b.pack(fill="x", pady=8)
+        self.chan_name = tk.StringVar(value=self.s.get("channel_name", ""))
+        self.logo_path = tk.StringVar(value=self.s.get("logo_path", ""))
+        self.intro_on = tk.BooleanVar(value=self.s.get("intro", False))
+        self.tagline = tk.StringVar(value=self.s.get("intro_tagline", ""))
+        self.outro_on = tk.BooleanVar(value=self.s.get("outro", False))
+        self.outro_title = tk.StringVar(value=self.s.get("outro_title", "Thanks for watching!"))
+        self.outro_bubble = tk.StringVar(value=self.s.get("outro_bubble", "Subscribe for more!"))
+        self.outro_line = tk.StringVar(value=self.s.get("outro_line", DEFAULTS["outro_line"]))
+        self.outro_secs = tk.IntVar(value=int(self.s.get("outro_seconds", 12)))
+        self.wm_on = tk.BooleanVar(value=self.s.get("watermark", False))
+        grid = [("Channel name", ttk.Entry(b, textvariable=self.chan_name, width=36)),
+                ("Logo (PNG)", None), ("", None), ("Intro tagline", ttk.Entry(b, textvariable=self.tagline, width=36)),
+                ("", None), ("Outro title", ttk.Entry(b, textvariable=self.outro_title, width=36)),
+                ("Outro bubble", ttk.Entry(b, textvariable=self.outro_bubble, width=36)),
+                ("Outro spoken line", ttk.Entry(b, textvariable=self.outro_line, width=60))]
+        for r, (lab, w) in enumerate(grid):
+            if lab:
+                ttk.Label(b, text=lab).grid(row=r, column=0, sticky="w", pady=2)
+            if w is not None:
+                w.grid(row=r, column=1, sticky="w", padx=6, pady=2)
+        lf = ttk.Frame(b)
+        lf.grid(row=1, column=1, sticky="w", padx=6)
+        ttk.Entry(lf, textvariable=self.logo_path, width=30).pack(side="left")
+        ttk.Button(lf, text="…", width=3, command=lambda: self.logo_path.set(filedialog.askopenfilename(
+            filetypes=[("Image", "*.png *.jpg *.jpeg")]) or self.logo_path.get())).pack(side="left", padx=4)
+        ck = ttk.Frame(b)
+        ck.grid(row=2, column=1, sticky="w", padx=6)
+        ttk.Checkbutton(ck, text="3-second intro", variable=self.intro_on).pack(side="left")
+        ttk.Checkbutton(ck, text="Watermark in the corner", variable=self.wm_on).pack(side="left", padx=10)
+        ok = ttk.Frame(b)
+        ok.grid(row=4, column=1, sticky="w", padx=6)
+        ttk.Checkbutton(ok, text="End screen (outro) for", variable=self.outro_on).pack(side="left")
+        ttk.Spinbox(ok, from_=5, to=20, textvariable=self.outro_secs, width=4).pack(side="left", padx=4)
+        ttk.Label(ok, text="seconds — add the video/subscribe elements over the dashed boxes in YouTube Studio",
+                  foreground="#666").pack(side="left")
+
+        # schedule
+        sc = ttk.LabelFrame(left, text="Upload schedule (choose “scheduled” when uploading)", padding=8)
+        sc.pack(fill="x")
+        ttk.Label(sc, text="Publish at").pack(side="left")
+        self.sched_time = tk.StringVar(value=self.s.get("yt_schedule_time", "17:00"))
+        ttk.Combobox(sc, textvariable=self.sched_time, width=6,
+                     values=[f"{h:02d}:00" for h in range(24)] + [f"{h:02d}:30" for h in range(24)]).pack(side="left",
+                                                                                                        padx=4)
+        ttk.Label(sc, text="every").pack(side="left")
+        self.sched_every = tk.IntVar(value=int(self.s.get("yt_every_days", 1)))
+        ttk.Spinbox(sc, from_=1, to=14, textvariable=self.sched_every, width=4).pack(side="left", padx=4)
+        ttk.Label(sc, text="day(s)").pack(side="left")
+        self.slot_lbl = tk.StringVar()
+        ttk.Label(sc, textvariable=self.slot_lbl, foreground="#2a7").pack(side="left", padx=12)
+        ttk.Button(sc, text="Reset", command=self.reset_slots).pack(side="right")
+        self.refresh_slot_label()
+
+        # analytics + lessons
+        a = ttk.LabelFrame(right, text="Learn from my videos (YouTube Analytics)", padding=8)
+        a.pack(fill="both", expand=True)
+        ar = ttk.Frame(a)
+        ar.pack(fill="x")
+        ttk.Button(ar, text="📊 Check my uploaded videos", command=self.check_analytics).pack(side="left")
+        ttk.Button(ar, text="✎ Write lessons with Ollama", command=self.write_lessons).pack(side="left", padx=6)
+        ttk.Label(a, text="Retention data appears a day or two after a video gets views.", foreground="#666").pack(
+            anchor="w", pady=(4, 2))
+        self.an_list = tk.Listbox(a, height=10, font=("Consolas", 9), activestyle="none")
+        self.an_list.pack(fill="both", expand=True)
+        self.an_rows = []
+        ttk.Label(a, text="Lessons (edit freely) — added to every new script when ticked:").pack(anchor="w",
+                                                                                                pady=(8, 2))
+        self.lessons_box = tk.Text(a, height=7, wrap="word", font=("Segoe UI", 10))
+        self.lessons_box.pack(fill="x")
+        self.lessons_box.insert("1.0", self.s.get("channel_lessons", ""))
+        self.lessons_on = tk.BooleanVar(value=self.s.get("use_lessons", True))
+        ttk.Checkbutton(a, text="Use these lessons when writing scripts", variable=self.lessons_on).pack(anchor="w")
+
+    def refresh_slot_label(self):
+        if not hasattr(self, "slot_lbl"):
+            return
+        try:
+            nxt = youtube.next_slots(dict(self.s, yt_schedule_time=self.sched_time.get(),
+                                          yt_every_days=self.sched_every.get()), 1)[0]
+            self.slot_lbl.set(f"Next free slot: {nxt:%a %b %d, %H:%M}")
+        except Exception:
+            self.slot_lbl.set("Time must look like 17:00")
+
+    def reset_slots(self):
+        self.s.pop("yt_last_slot", None)
+        self.refresh_slot_label()
+
+    def check_analytics(self):
+        self._collect_settings()
+        settings = copy.deepcopy(self.s)
+
+        def work():
+            return analytics.build_report(self._youtube(settings), log=self.log)
+
+        def done(rows):
+            if rows is None:
+                return
+            self.an_rows = rows
+            self.an_list.delete(0, "end")
+            if not rows:
+                self.an_list.insert("end", "No uploads from this app yet.")
+            for r in rows:
+                a = r.get("analysis")
+                head = f"{r['title'][:38]:38}  {r['views']:>7} views  {r['avg_pct']:>5}% avg"
+                self.an_list.insert("end", head + (f"  {a['retention_30s']}% at 30s" if a and a["retention_30s"]
+                                                   is not None else "  (no retention data yet)"))
+                for w in (a or {}).get("worst_drops", []):
+                    self.an_list.insert("end", f"    -{w['drop']}% at {w['at_seconds']}s, slide {w['slide']}: "
+                                               f"{w['narration'][:70]}")
+        self.run_bg("Reading YouTube Analytics", work, done)
+
+    def write_lessons(self):
+        if not any(r.get("analysis") for r in self.an_rows):
+            messagebox.showinfo("Lessons", "Press “Check my uploaded videos” first (and wait until videos have "
+                                           "retention data).")
+            return
+        rows = copy.deepcopy(self.an_rows)
+
+        def done(text):
+            if text:
+                self.lessons_box.delete("1.0", "end")
+                self.lessons_box.insert("1.0", text)
+                self.save_settings()
+        self.run_bg("Writing lessons", lambda: analytics.lessons_from(self._llm(), rows, log=self.log), done)
+
     # ------------------------------------------------------------ settings / projects
     def _collect_settings(self):
         s = self.s
@@ -1612,6 +1835,23 @@ class App(tk.Tk):
                      wan_workflow=self.wan_wf.get().strip())
             self.comfy_svc.folder = s["comfy_dir"]
             self.comfy_svc.url = s["comfy_url"].rstrip("/")
+        if hasattr(self, "look_vars"):
+            names = [v.get().strip() for v in self.host_vars]
+            s["host_looks"] = [{"color": lv["color"].get(), "accessory": lv["accessory"].get(),
+                                "body_color": lv["body_color"].get(), "name": names[k] if k < len(names) else ""}
+                               for k, lv in enumerate(self.look_vars)]
+            s.update(use_host_looks=self.looks_on.get(), show_host_names=self.names_on.get(),
+                     channel_name=self.chan_name.get().strip(), logo_path=self.logo_path.get().strip(),
+                     intro=self.intro_on.get(), intro_tagline=self.tagline.get().strip(), outro=self.outro_on.get(),
+                     outro_title=self.outro_title.get().strip(), outro_bubble=self.outro_bubble.get().strip(),
+                     outro_line=self.outro_line.get().strip(), outro_seconds=int(self.outro_secs.get() or 12),
+                     watermark=self.wm_on.get(), yt_schedule_time=self.sched_time.get().strip(),
+                     yt_every_days=int(self.sched_every.get() or 1),
+                     channel_lessons=self.lessons_box.get("1.0", "end").strip(), use_lessons=self.lessons_on.get())
+        if hasattr(self, "pron_box"):
+            s["pronunciations"] = tts.parse_pronunciations(self.pron_box.get("1.0", "end"))
+        if hasattr(self, "pics_on"):
+            s["real_pictures"] = self.pics_on.get()
         if hasattr(self, "easy_len"):
             s.update(auto_upload=self.auto_up.get(), minutes=int(self.easy_len.get().split()[0]))
         if hasattr(self, "music_label"):
@@ -1631,9 +1871,33 @@ class App(tk.Tk):
             s.update(ollama_model=self.model_var.get().strip(), ollama_url=self.ollama_url.get().strip(),
                      minutes=int(self.min_var.get() or 10), audience=self.aud_var.get(), tone=self.tone_var.get())
 
+    def preview_thumb(self):
+        if not self.project:
+            return
+        self._apply_titles()
+        from stickvid.thumbnail import make_thumbnail
+        self._collect_settings()
+        out = os.path.join(tempfile.gettempdir(), "stick_thumb_preview.png")
+        make_thumbnail(self.project, style_from(dict(DEFAULTS, **self.s), self.project), out)
+        img = Image.open(out).resize((640, 360), Image.LANCZOS)
+        self._preview_img = ImageTk.PhotoImage(img)
+        self.canvas.configure(image=self._preview_img, width=640, height=360)
+
+    def _apply_titles(self):
+        if self.project and hasattr(self, "vtitle"):
+            t, th = self.vtitle.get().strip(), self.vthumb.get().strip()
+            if t:
+                self.project["title"] = t
+            self.project["thumbnail_text"] = th
+
     def set_project(self, proj, folder):
         self.project = proj
         self.project_dir = folder
+        if hasattr(self, "vtitle"):
+            self.vtitle_box["values"] = proj.get("title_options") or [proj.get("title", "")]
+            self.vtitle.set(proj.get("title", ""))
+            self.vthumb_box["values"] = proj.get("thumbnail_options") or []
+            self.vthumb.set(proj.get("thumbnail_text", ""))
         os.makedirs(folder, exist_ok=True)
         self.sel = None
         self.refresh_list()
@@ -1651,6 +1915,7 @@ class App(tk.Tk):
         if not self.project:
             return
         self.apply_slide(quiet=True)
+        self._apply_titles()
         os.makedirs(self.project_dir, exist_ok=True)
         path = os.path.join(self.project_dir, "project.json")
         with open(path, "w", encoding="utf-8") as fh:

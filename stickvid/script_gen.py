@@ -32,7 +32,8 @@ SCENE_RULES = f"""Each slide has:
     Prop names: [{PROP_LIST}]
     Special props: "board" (label = up to 4 short bullet lines separated by \\n),
                    "text" (label = a big number or short phrase, e.g. "72%"),
-                   "sign" (label = short text on a sign).
+                   "sign" (label = short text on a sign),
+                   "chart" — ONLY when the narration gives 2+ real numbers to compare: {{"name": "chart", "type": "bar|line|pie", "title": "...", "unit": "$|%|km|...", "data": [{{"label": "2010", "value": 12.5}}, ...]}} with the real values (max 8){{photo_rule}}
 - "image_prompt": one short sentence describing the picture (used if the user renders with an image model).
 Make the visuals match what is being said. Vary poses and props between slides. Never put a figure and a prop in the same position."""
 
@@ -53,6 +54,17 @@ def format_rules(fmt, speakers):
             f'reactions, explanations, light banter, never two long monologues in a row. They may address each '
             f'other by name. {speakers[0]} leads and explains most facts. Show the speaking host as a stick figure '
             f'and include "say" with a few of their words only when it adds punch.')
+
+
+PHOTO_RULE = (',\n                   "photo" — a REAL picture from Wikimedia Commons when it clearly helps (a place, map, '
+              'landmark, artifact, animal, machine, historical scene or diagram; never a photo of a person): '
+              '{"name": "photo", "query": "short search words", "label": "optional caption"}. Use on about one '
+              'slide in four, never two in a row.')
+
+
+def scene_rules(min_w, max_w, photos=True):
+    return (SCENE_RULES.replace("{min_w}", str(min_w)).replace("{max_w}", str(max_w))
+            .replace("{photo_rule}", PHOTO_RULE if photos else "."))
 
 
 class OllamaError(RuntimeError):
@@ -220,9 +232,32 @@ def clean_slide(s, section=""):
         if not isinstance(p, dict) or not p.get("name"):
             continue
         name = str(p["name"]).lower().strip()
-        if name not in ("board", "whiteboard", "list", "text", "number", "big_text", "stat", "sign", "label"):
+        if name not in ("board", "whiteboard", "list", "text", "number", "big_text", "stat", "sign", "label",
+                        "chart", "graph", "data_chart", "diagram", "photo", "picture", "image"):
             name = resolve_prop(name) or "sign"
+        if name in ("graph", "data_chart", "diagram") and p.get("data"):
+            name = "chart"
+        if name == "picture" or name == "image":
+            name = "photo"
         q = {"name": name}
+        if name == "chart":
+            data = []
+            for it in (p.get("data") or [])[:8]:
+                if isinstance(it, dict):
+                    try:
+                        v = float(str(it.get("value")).replace(",", "").replace("%", "").replace("$", ""))
+                    except (TypeError, ValueError):
+                        continue
+                    data.append({"label": str(it.get("label", ""))[:16], "value": v})
+            if len(data) < 2:
+                continue
+            q.update(type=str(p.get("type") or "bar").lower() if str(p.get("type")).lower() in ("bar", "line", "pie")
+                     else "bar", title=str(p.get("title") or "")[:50], unit=str(p.get("unit") or "")[:6], data=data)
+        if name == "photo":
+            qry = str(p.get("query") or p.get("label") or "").strip()
+            if not qry:
+                continue
+            q["query"] = qry[:80]
         if p.get("position"):
             q["position"] = str(p["position"]).lower()
         lab = p.get("label")
@@ -319,7 +354,8 @@ Tone: {tone}
 {('Extra instructions: ' + extra) if extra else ''}
 {src_block}{lang_rule(language)}
 Return JSON: {{"title": "catchy YouTube title", "description": "2-3 sentence YouTube description",
-"thumbnail_text": "2-4 punchy words for the thumbnail", "tags": ["8-15 YouTube tags"],
+"title_options": ["3 different strong titles"], "thumbnail_text": "2-4 punchy words for the thumbnail",
+"thumbnail_options": ["3 different 2-4 word thumbnail texts"], "tags": ["8-15 YouTube tags"],
 "sections": [{{"title": "...", "summary": "what this section covers", "key_points": ["...", "..."]{', "source_sections": [0, 2]' if source else ''}}}]}}
 Use exactly {n_sections} sections. The first section is a hook/intro that makes viewers want to keep watching.
 The last section is a recap and outro. Points must be factual and specific; no filler."""
@@ -328,12 +364,18 @@ The last section is a recap and outro. Points must be factual and specific; no f
     if not secs:
         raise OllamaError("Outline had no sections")
     tags = data.get("tags") if isinstance(data.get("tags"), list) else []
-    return {"title": data.get("title") or topic, "description": data.get("description", ""), "sections": secs,
-            "thumbnail_text": str(data.get("thumbnail_text") or "")[:40], "tags": [str(t)[:40] for t in tags][:15]}
+    def strs(v, n=40):
+        return [str(x).strip()[:n] for x in v if str(x).strip()] if isinstance(v, list) else []
+    title = data.get("title") or topic
+    titles = list(dict.fromkeys([title] + strs(data.get("title_options"), 100)))[:4]
+    thumb = str(data.get("thumbnail_text") or "")[:40]
+    thumbs = list(dict.fromkeys(([thumb] if thumb else []) + strs(data.get("thumbnail_options"))))[:4]
+    return {"title": title, "description": data.get("description", ""), "sections": secs,
+            "thumbnail_text": thumb, "tags": strs(tags)[:15], "title_options": titles, "thumbnail_options": thumbs}
 
 
 def write_section(llm, outline, idx, words, tone, prev_tail, log=print, cancel=None, source=None,
-                  fmt="narrator", speakers=("Narrator",), language=""):
+                  fmt="narrator", speakers=("Narrator",), language="", photos=True, lessons=""):
     sec = outline["sections"][idx]
     src_block = ""
     if source:
@@ -343,7 +385,7 @@ def write_section(llm, outline, idx, words, tone, prev_tail, log=print, cancel=N
             src_block = ("\nSource material for this section (stick to these facts; explain them in your own words, "
                          f"do not read it out or mention 'the article'):\n<<<\n{txt}\n>>>\n")
     n_slides = max(2, round(words / 42))
-    rules = SCENE_RULES.replace("{min_w}", "25").replace("{max_w}", "60")
+    rules = scene_rules(25, 60, photos)
     system = ("You write narration and stick-figure storyboards for educational explainer videos. "
               "Reply with JSON only.")
     others = "; ".join(f"{i + 1}. {s['title']}" for i, s in enumerate(outline["sections"]))
@@ -355,7 +397,7 @@ Tone: {tone}
 Target: about {words} words of narration split into about {n_slides} slides.
 {('The previous slide ended with: "' + prev_tail + '". Continue smoothly, do not repeat it or re-introduce the video.') if prev_tail else 'This is the very start of the video: open with a strong hook.'}
 {'This is the last section: wrap up and end with a short sign-off.' if idx == len(outline['sections']) - 1 else 'Do not wrap up the whole video yet.'}
-{src_block}{lang_rule(language)}
+{src_block}{lang_rule(language)}{('Lessons from this channel (follow them): ' + lessons) if lessons else ''}
 {format_rules(fmt, list(speakers))}
 
 {rules}
@@ -382,7 +424,7 @@ Return JSON: {{"slides": [ ... ]}}"""
 
 def scenes_for_narrations(llm, narrations, title, log=print, cancel=None, batch=8):
     """Give stick-figure scenes to narration chunks the user wrote."""
-    rules = SCENE_RULES.replace("{min_w}", "same").replace("{max_w}", "same")
+    rules = scene_rules("same", "same", True)
     out = []
     for b in range(0, len(narrations), batch):
         part = narrations[b:b + batch]
@@ -416,7 +458,7 @@ Return JSON: {{"slides": [ ... exactly {len(part)} slides in the same order ... 
 
 def generate_project(llm, topic, minutes=10, audience="curious adults", tone="friendly, clear, a little funny",
                      extra="", log=print, progress=None, cancel=None, source=None, fmt="narrator",
-                     speakers=("Narrator",), language="English", factcheck=True):
+                     speakers=("Narrator",), language="English", factcheck=True, photos=True, lessons=""):
     speakers = [x for x in speakers if x] or ["Narrator"]
     speakers = speakers[:{"narrator": 1, "duo": 2, "trio": 3}.get(fmt, 1)]
     if source:
@@ -439,7 +481,8 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
         log(f"Writing section {i + 1}/{n}: {sec['title']} (~{share} words)")
         prev_tail = slides[-1]["narration"][-200:] if slides else ""
         sec_slides = write_section(llm, outline, i, share, tone, prev_tail, log=log, cancel=cancel,
-                                   source=source, fmt=fmt, speakers=speakers, language=language)
+                                   source=source, fmt=fmt, speakers=speakers, language=language, photos=photos,
+                                   lessons=lessons)
         for sl in sec_slides:
             if sl.get("speaker") not in speakers:
                 sl["speaker"] = speakers[0]
@@ -459,7 +502,8 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
             desc += " (text available under CC BY-SA 4.0)"
     return {"title": outline["title"], "topic": topic, "description": desc, "format": fmt,
             "speakers": speakers, "outline": outline["sections"], "slides": slides, "language": language,
-            "thumbnail_text": outline.get("thumbnail_text", ""), "tags": outline.get("tags", [])}
+            "thumbnail_text": outline.get("thumbnail_text", ""), "tags": outline.get("tags", []),
+            "title_options": outline.get("title_options", []), "thumbnail_options": outline.get("thumbnail_options", [])}
 
 
 def fact_check(llm, slides, outline, source=None, log=print, cancel=None, language=""):

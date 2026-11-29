@@ -51,8 +51,13 @@ def make_thumbnail(project, style, out_path, seed=None):
     d.ellipse([cx - 420 * S, cy - 330 * S, cx + 420 * S, cy + 330 * S], fill=theme["accent_light"])
     pen = Pen(d, 16 * S, color=theme["ink"], wobble=1.0, seed=rng.randint(0, 9999), bg=theme["bg"])
     pose, expr = THUMB_POSES[rng.randrange(len(THUMB_POSES))]
+    look = None
+    if style.get("use_host_looks", True):
+        from .slide import DEFAULT_LOOKS
+        looks = style.get("host_looks") or DEFAULT_LOOKS
+        look = looks[0] if looks else None
     draw_figure(pen, pose, cx, H - 40 * S, 640 * S, "left", expr, accent_light=theme["accent_light"],
-                seed=rng.randint(0, 9999))
+                seed=rng.randint(0, 9999), look=look)
     draw_prop(pen, first_prop(project), W - 125 * S, 140 * S, 190 * S, theme["accent"], theme["accent_light"],
               lambda s, bold=False: get_font(s, family, bold))
     # huge text, left side, with a thick outline so it reads on phones

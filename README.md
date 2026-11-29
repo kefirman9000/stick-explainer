@@ -33,6 +33,15 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
 - **YouTube upload:** sends the video with its title, description, chapters, tags, thumbnail and subtitles, plus the Shorts.
 - **Batch mode:** queue many topics or links and let it make (and upload) them one after another, for example overnight.
 - **Start/Stop buttons** for Ollama and ComfyUI, with live status. **Free GPU** unloads their models from graphics memory, and Ollama's model is unloaded automatically before the voice and video steps.
+- **Recurring hosts:** each host keeps the same signature color and item in every video (glasses, cap, top hat, beanie, bow, long hair, ponytail, beard, scarf, headphones, tie or crown), with optional name tags.
+- **Things appear as they're mentioned:** props, chart panels and whiteboard bullets pop in when the narrator says them, with an optional pop sound.
+- **Real charts:** when the script gives real numbers, they're drawn as an actual bar, line or pie chart with the values.
+- **Real pictures:** maps, places, objects and historical images from Wikimedia Commons (free licenses only, never photos of people), framed on the slide, with the credit shown and added to the description.
+- **Branding:** a 3-second intro with your channel name or logo, an end-screen outro with guides for YouTube's end-screen elements, and a corner watermark.
+- **Title options:** 3 titles and 3 thumbnail texts to pick from, plus alternate thumbnails for YouTube's "Test & compare".
+- **Pronunciation fixes:** a simple `word = how to say it` list.
+- **Scheduled uploads:** publish one video every N days at your chosen time. Batch hands out the dates automatically, and Shorts follow a few hours after their video.
+- **Learn from your videos:** YouTube Analytics shows views, average % watched, how many viewers are still watching at 30 seconds, and the exact slides where people leave. Ollama turns that into lessons that are added to every new script.
 - **⟳ Update button:** pulls the newest version from GitHub. Your settings, projects and voices are kept.
 
 ## How to use it (Windows)
@@ -57,6 +66,7 @@ That's all. The video opens by itself when it's done.
 4. **Look:** choose a theme, font, accent and wobble, and whether ComfyUI draws the pictures.
 5. **Render:** music (built-in or your own), sound effects, thumbnail and Shorts, subtitles, the encoder, and YouTube (connect once, then upload).
 6. **Batch:** a queue of topics or links that are made one after another.
+7. **Channel:** host looks, branding (name, logo, intro, outro, watermark), the upload schedule, and the analytics and lessons.
 
 The bar at the top shows whether **Ollama** and **ComfyUI** are running and has **Start / Stop / Free GPU** buttons for each, plus **Stop sound** and **Stop current job**. To use ComfyUI's Start button, set your ComfyUI folder in the Look tab (portable build, git install or a folder with `main.py`).
 
@@ -67,7 +77,7 @@ The bar at the top shows whether **Ollama** and **ComfyUI** are running and has 
 3. Go to **Credentials → Create OAuth client ID → Desktop app**, then download the JSON file.
 4. In the Render tab, pick that file and press **Connect**. Sign in once.
 
-Uploads are private by default. Custom thumbnails only work once your channel is phone-verified.
+Uploads are private by default. Choose **scheduled** to use the time and spacing set in the Channel tab. Custom thumbnails only work once your channel is phone-verified. If you connected before analytics existed, press **Connect** once more so the app can read your stats.
 
 ### ComfyUI video clips (Wan 2.2 etc.)
 

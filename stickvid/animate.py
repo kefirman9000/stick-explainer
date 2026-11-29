@@ -11,7 +11,9 @@ import wave
 
 import numpy as np
 
-from .slide import render_slide, talker_index
+import re
+
+from .slide import render_slide, talker_index, reveal_items
 
 TICK = 1 / 12.0  # 12 drawings per second, like hand-drawn animation
 
@@ -31,8 +33,41 @@ def loudness_track(wav_path, tick=TICK):
     return rms > thresh
 
 
-def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK):
-    """[(state, seconds)] where state = (talk, blink, alt)."""
+def reveal_schedule(slide, speech_dur):
+    """[(seconds from speech start, item id)] — items pop in as the narration mentions them."""
+    items = reveal_items(slide)
+    if not items:
+        return []
+    text = (slide.get("narration") or "").lower()
+    L = max(1, len(text))
+    out, unmatched = [], 0
+    for it in items:
+        best = None
+        for w in it["words"]:
+            if not w:
+                continue
+            m = re.search(r"(?<![\w])" + re.escape(w.lower()), text)
+            if m and (best is None or m.start() < best):
+                best = m.start()
+        if best is not None:
+            t = speech_dur * best / L - 0.1
+        else:
+            t = speech_dur * min(0.7, 0.08 + 0.18 * unmatched)
+            unmatched += 1
+        out.append([max(0.25, min(t, speech_dur * 0.85)), it["id"]])
+    # bullet lines of a board always appear top to bottom
+    last = {}
+    for row in out:
+        if row[1][0] == "line":
+            key = row[1][1]
+            if key in last and row[0] < last[key] + 0.35:
+                row[0] = last[key] + 0.35
+            last[key] = row[0]
+    return sorted(((t, i) for t, i in out), key=lambda r: r[0])
+
+
+def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK, reveals=()):
+    """[(state, seconds)] where state = (talk, blink, alt, number of items revealed)."""
     rng = random.Random(seed)
     n = max(1, int(round(total_dur / tick)))
     loud = loudness_track(wav_path, tick) if talks else np.zeros(0, dtype=bool)
@@ -62,7 +97,9 @@ def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK):
             state = not state
             i0 = i1
             t += rng.uniform(1.4, 2.6)
-    states = list(zip(mouth.tolist(), blink.tolist(), alt.tolist()))
+    times = [t for t, _ in reveals]
+    shown = [sum(1 for t in times if t <= i * tick) for i in range(n)]
+    states = list(zip(mouth.tolist(), blink.tolist(), alt.tolist(), shown))
     out = []
     for st in states:
         if out and out[-1][0] == st:
@@ -76,19 +113,22 @@ def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK):
 
 
 def can_animate(slide):
-    return any(isinstance(f, dict) for f in (slide.get("figures") or []))
+    return any(isinstance(f, dict) for f in (slide.get("figures") or [])) or bool(reveal_items(slide))
 
 
-def build_frames(slide, style, frames_dir, key, tl):
+def build_frames(slide, style, frames_dir, key, tl, reveals=()):
     """Render each distinct state once. Returns concat-list text."""
     os.makedirs(frames_dir, exist_ok=True)
+    order = [i for _, i in reveals]
     paths = {}
     for st, _ in tl:
         if st in paths:
             continue
-        p = os.path.abspath(os.path.join(frames_dir, f"{key}_{int(st[0])}{int(st[1])}{int(st[2])}.png"))
+        k = st[3] if len(st) > 3 else len(order)
+        p = os.path.abspath(os.path.join(frames_dir, f"{key}_{int(st[0])}{int(st[1])}{int(st[2])}_{k}.png"))
         if not os.path.isfile(p):
-            render_slide(slide, style, out_path=p, anim={"talk": st[0], "blink": st[1], "alt": st[2]})
+            render_slide(slide, style, out_path=p, anim={"talk": st[0], "blink": st[1], "alt": st[2],
+                                                          "hidden": set(order[k:])})
         paths[st] = p
     lines = ["ffconcat version 1.0"]
     for st, d in tl:
@@ -98,5 +138,5 @@ def build_frames(slide, style, frames_dir, key, tl):
     return "\n".join(lines) + "\n"
 
 
-def slide_timeline(slide, wav_path, dur, seed):
-    return timeline(wav_path, dur, talks=talker_index(slide) >= 0, seed=seed)
+def slide_timeline(slide, wav_path, dur, seed, reveals=()):
+    return timeline(wav_path, dur, talks=talker_index(slide) >= 0, seed=seed, reveals=reveals)

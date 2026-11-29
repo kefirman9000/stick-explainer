@@ -99,6 +99,19 @@ def add_effect(wav_in, wav_out, effect, volume=0.28):
     return wav_out
 
 
+def add_events(wav_in, wav_out, events, lead=0.0, volume=0.22):
+    """Mix effects at given times: events = [(seconds from speech start, effect name)]."""
+    a, sr = _read(wav_in)
+    for t, name in events:
+        fx = EFFECTS[name](sr) * volume
+        i = int(sr * (t + lead))
+        if 0 <= i < len(a):
+            m = min(len(fx), len(a) - i)
+            a[i:i + m] += fx[:m]
+    _write(wav_out, a, sr)
+    return wav_out
+
+
 # ---------------------------------------------------------------- music
 NOTE = {"C": 0, "C#": 1, "D": 2, "D#": 3, "E": 4, "F": 5, "F#": 6, "G": 7, "G#": 8, "A": 9, "A#": 10, "B": 11}
 

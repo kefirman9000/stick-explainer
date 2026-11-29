@@ -30,6 +30,13 @@ DEFAULTS = {
     "wan_mode": "off",           # off | ticked | sections  (ComfyUI image-to-video clips)
     "wan_workflow": "", "wan_max": 6,
     "free_vram": True,           # unload Ollama's model before voices/ComfyUI run
+    "real_pictures": True,       # fetch Wikimedia Commons pictures for "photo" props
+    "pronunciations": {},        # word -> how to say it
+    "channel_name": "", "logo_path": "", "intro": False, "intro_tagline": "", "intro_seconds": 3.0,
+    "outro": False, "outro_title": "Thanks for watching!", "outro_bubble": "Subscribe for more!",
+    "outro_line": "Thanks for watching! If you learned something new, subscribe for more videos like this.",
+    "outro_seconds": 12, "watermark": False,
+    "host_looks": None, "use_host_looks": True, "show_host_names": False,
     "ollama_url": "http://localhost:11434",
 }
 
@@ -73,9 +80,15 @@ def subtitle_chunks(text, max_words=9):
     return chunks
 
 
-def style_from(settings):
-    return {k: settings[k] for k in ("width", "height", "theme", "font", "accent", "show_captions",
-                                     "show_section", "ground_line", "wobble")}
+def style_from(settings, project=None):
+    st = {k: settings[k] for k in ("width", "height", "theme", "font", "accent", "show_captions",
+                                   "show_section", "ground_line", "wobble")}
+    for k in ("host_looks", "use_host_looks", "show_host_names", "watermark", "channel_name", "logo_path"):
+        if k in settings:
+            st[k] = settings[k]
+    if project is not None:
+        st["speakers"] = project.get("speakers") or []
+    return st
 
 
 def render_slide_image(slide, settings, path, comfy=None, cancel=None):
@@ -176,9 +189,28 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             raise RuntimeError(f"ComfyUI isn't running at {s['comfy_url']}. Press Start next to ComfyUI "
                                "in the toolbar, or switch pictures back to 'Drawn stick figures'.")
 
+    # 0. real pictures from Wikimedia Commons
+    credits = []
+    slides = [dict(sl, props=[dict(p) for p in sl.get("props") or [] if isinstance(p, dict)]) for sl in slides]
+    for sl in slides:
+        if not s.get("real_pictures"):
+            sl["props"] = [p for p in sl["props"] if p.get("name") != "photo"]
+            continue
+        for p in sl["props"]:
+            if p.get("name") == "photo" and p.get("query") and not p.get("_path"):
+                check()
+                from .commons import fetch_photo
+                path, credit, page = fetch_photo(p["query"], os.path.join(out_dir, "photos"), log)
+                if path:
+                    p["_path"], p["_credit"] = path, credit
+                    credits.append(f"{p['query']}: {credit} {page}".strip())
+        sl["props"] = [p for p in sl["props"] if p.get("name") != "photo" or p.get("_path")]
+    if credits:
+        log(f"Real pictures: {len(credits)} found on Wikimedia Commons")
+
     # 1. images
     t0 = time.time()
-    style = style_from(s)
+    style = style_from(s, project)
     imgs, generated = [], []
     for i, sl in enumerate(slides):
         check()
@@ -231,9 +263,11 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         return voices[min(i, 2)]
 
     engines = {}
-    voice_wavs, wavs, durs, leads = [], [], [], []
+    voice_wavs, wavs, durs, leads, reveals = [], [], [], [], []
+    from .tts import apply_pronunciations
+    pron = s.get("pronunciations") or {}
     pause = float(s["pause_after"]) * voice_style(s["voice_style"])["pause"]
-    common = [s["voice_style"], s["tts_speed"], s.get("clone_sample", ""), s.get("openai_style")]
+    common = [s["voice_style"], s["tts_speed"], s.get("clone_sample", ""), s.get("openai_style"), pron]
     for i, sl in enumerate(slides):
         check()
         vid = voice_for(sl)
@@ -242,7 +276,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             if vid not in engines:
                 engines[vid] = make_tts(dict(s, voice=vid), log)
             tmp = p + ".part.wav"
-            engines[vid].synth(sl["narration"], tmp)
+            engines[vid].synth(apply_pronunciations(sl["narration"], pron), tmp)
             os.replace(tmp, p)
         voice_wavs.append(p)
         fx = sfx.pick_effect(sl, slides[i - 1] if i else None, s.get("sfx", "off"))
@@ -253,6 +287,16 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
                 sfx.add_effect(p, fp, fx)
             lead = 0.18 if fx == "whoosh" else 0.0
             p = fp
+        rv = []
+        if s.get("animate") and not generated[i] and not clips[i]:
+            rv = animate.reveal_schedule(sl, wav_duration(voice_wavs[-1]))
+            pops = [(t, "pop") for t, iid in rv if iid[0] in ("prop", "above", "holding")][:3]
+            if pops and s.get("sfx") == "more":
+                pp = p[:-4] + f"_pops{_h(pops)}.wav"
+                if not os.path.isfile(pp):
+                    sfx.add_events(p, pp, pops, lead=lead)
+                p = pp
+        reveals.append(rv)
         wavs.append(p)
         leads.append(lead)
         # a shorter beat between lines of a conversation, the full pause when a slide ends a speaker's turn
@@ -279,15 +323,16 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         if clips[i]:
             akey = "clip:" + clips[i]
         elif s.get("animate") and not generated[i] and animate.can_animate(sl):
-            tl = animate.slide_timeline(sl, voice_wavs[i], max(0.2, durs[i] - leads[i]), seed=i * 13 + 7)
+            tl = animate.slide_timeline(sl, voice_wavs[i], max(0.2, durs[i] - leads[i]), seed=i * 13 + 7,
+                                        reveals=reveals[i])
             if leads[i]:
-                tl = [((False, False, False), leads[i])] + tl
+                tl = [((False, False, False, 0), leads[i])] + tl
             akey = _h(tl, imgs[i])
         p = os.path.join(out_dir, "segments", f"{i + 1:04d}_{_h(imgs[i], wavs[i], durs[i], vkey, akey)}.mp4")
         if not os.path.isfile(p):
             if akey not in ("still",) and not clips[i]:
                 key = os.path.basename(imgs[i])[:-4]
-                text = animate.build_frames(sl, style, os.path.join(out_dir, "frames"), key, tl)
+                text = animate.build_frames(sl, style, os.path.join(out_dir, "frames"), key, tl, reveals[i])
                 concat = os.path.join(out_dir, "frames", f"{i + 1:04d}.txt")
                 with open(concat, "w", encoding="utf-8") as f:
                     f.write(text)
@@ -296,9 +341,17 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         segs.append(p)
         prog("Animating and encoding", i + 1, n, 0.55, 0.88)
     log(f"Clips encoded in {time.time() - t0:.0f}s")
+    intro_seg, intro_dur, outro_seg, outro_dur = None, 0.0, None, 0.0
+    if s.get("intro") or s.get("outro"):
+        from . import branding
+        if s.get("intro"):
+            intro_seg, intro_dur = branding.make_intro(s, style, out_dir, encoder, encode_segment, log)
+        if s.get("outro"):
+            check()
+            outro_seg, outro_dur = branding.make_outro(s, style, out_dir, encoder, encode_segment, project, log)
 
     # 4. subtitles, chapters, description
-    entries, t = [], 0.0
+    entries, t = [], intro_dur
     chapters, last_sec = [], None
     for sl, d, lead in zip(slides, durs, leads):
         sec = sl.get("section") or ""
@@ -314,25 +367,40 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             entries.append((ct, ct + cd, c))
             ct += cd
         t += d
-    total = t
+    total = t + outro_dur
+    tl_rows, tt = [], intro_dur
+    for i, (sl, d) in enumerate(zip(slides, durs)):
+        tl_rows.append({"slide": i + 1, "start": round(tt, 2), "end": round(tt + d, 2), "section": sl.get("section", ""),
+                        "caption": sl.get("caption", ""), "narration": sl.get("narration", "")})
+        tt += d
+    with open(os.path.join(out_dir, "timeline.json"), "w", encoding="utf-8") as f:
+        json.dump({"title": project.get("title", ""), "duration": total, "intro": intro_dur, "outro": outro_dur,
+                   "slides": tl_rows}, f, indent=1, ensure_ascii=False)
     with open(os.path.join(out_dir, "subtitles.srt"), "w", encoding="utf-8") as f:
         f.write("\n".join(f"{k}\n{fmt_ts(a, True)} --> {fmt_ts(b, True)}\n{c}\n"
                           for k, (a, b, c) in enumerate(entries, 1)))
     chap_lines = []
-    if chapters and chapters[0][0] > 0.01:
+    if chapters and chapters[0][0] <= intro_dur + 0.01:
+        chapters[0] = (0.0, chapters[0][1])  # the branded intro belongs to the first chapter
+    elif chapters and chapters[0][0] > 0.01:
         chapters.insert(0, (0.0, "Intro"))
+    # YouTube needs chapters of at least 10 seconds
+    ends = [c[0] for c in chapters[1:]] + [total]
+    chapters = [c for c, e in zip(chapters, ends) if e - c[0] >= 10 or c[0] == 0.0]
     if len(chapters) >= 3:
         chap_lines = [f"{fmt_ts(ts)} {name}" for ts, name in chapters]
     with open(os.path.join(out_dir, "youtube_description.txt"), "w", encoding="utf-8") as f:
         f.write(project.get("title", "") + "\n\n" + project.get("description", "") + "\n\n")
         if chap_lines:
             f.write("Chapters\n" + "\n".join(chap_lines) + "\n")
+        if credits:
+            f.write("\nImage credits (Wikimedia Commons)\n" + "\n".join(credits) + "\n")
 
     # 5. join + music + optional burned subtitles
     check()
     lst = os.path.join(out_dir, "segments", "list.txt")
     with open(lst, "w", encoding="utf-8") as f:
-        for p in segs:
+        for p in [x for x in [intro_seg] + segs + [outro_seg] if x]:
             f.write(f"file '{os.path.basename(p)}'\n")
     body = os.path.join(out_dir, "segments", "_joined.mp4")
     run_quiet([ffmpeg_exe(), "-y", "-hide_banner", "-f", "concat", "-safe", "0", "-i", "list.txt",
@@ -391,12 +459,17 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     if s.get("make_thumbnail"):
         from .thumbnail import make_thumbnail
         result["thumbnail"] = make_thumbnail(project, style, os.path.join(out_dir, "thumbnail.png"))
-        log("Thumbnail made")
+        alts = [t for t in project.get("thumbnail_options") or [] if t and t != project.get("thumbnail_text")][:2]
+        for k, txt in enumerate(alts, 2):
+            make_thumbnail(dict(project, thumbnail_text=txt), style, os.path.join(out_dir, f"thumbnail_{k}.png"),
+                           seed=k)
+        log("Thumbnail made" + (f" (+{len(alts)} alternatives for A/B testing)" if alts else ""))
     if s.get("make_shorts") and total > 30:
         check()
         from .shorts import make_shorts
         log("Cutting Shorts…")
-        result["shorts"] = make_shorts(project, slides, segs, durs, entries, s, out_dir, encoder, log,
+        body_entries = [(a - intro_dur, b - intro_dur, c) for a, b, c in entries]
+        result["shorts"] = make_shorts(project, slides, segs, durs, body_entries, s, out_dir, encoder, log,
                                        int(s.get("shorts_count", 3)))
     if progress:
         progress(1.0, "Done")
