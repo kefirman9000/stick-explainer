@@ -1,0 +1,49 @@
+name: Windows release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve tag
+        id: tag
+        run: echo "tag=${{ github.event.inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Windows zip
+        run: |
+          TAG="${{ steps.tag.outputs.tag }}"
+          ZIP="StickExplainer-Windows-${TAG}.zip"
+          rm -rf build && mkdir -p build/StickExplainer
+          git archive HEAD | tar -x -C build/StickExplainer
+          rm -rf build/StickExplainer/releases build/StickExplainer/.github
+          printf '{"commit": "%s", "date": "%s", "release": "%s"}\n' \
+            "$(git rev-parse HEAD)" "$(git log -1 --format=%cI)" "$TAG" \
+            > build/StickExplainer/version.json
+          (cd build && zip -r -q "../$ZIP" StickExplainer)
+          echo "ZIP=$ZIP" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: Stick Explainer ${{ steps.tag.outputs.tag }} (Windows)
+          make_latest: true
+          files: ${{ env.ZIP }}
+          body: |
+            **Windows download:** grab the zip below, unzip it anywhere, then double-click **Start Stick Explainer.bat**.
+            The first run installs everything it needs (Python, Ollama, models). Later versions arrive through the app's Update button.
