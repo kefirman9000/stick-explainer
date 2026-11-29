@@ -370,7 +370,7 @@ def _photo(pen, d, img, x, cy, p, family, theme, S, W):
     r = min(maxw / ph.width, maxh / ph.height)
     ph = ph.resize((max(1, int(ph.width * r)), max(1, int(ph.height * r))), Image.LANCZOS)
     border = 16 * S
-    fw, fh = ph.width + border * 2, ph.height + border * 2 + 34 * S
+    fw, fh = ph.width + border * 2, ph.height + border * 2
     x0 = int(max(30 * S, min(W - fw - 30 * S, x - fw / 2)))
     y0 = int(cy - fh / 2)
     d.rectangle([x0 + 14 * S, y0 + 14 * S, x0 + fw + 14 * S, y0 + fh + 14 * S], fill=_mix(theme["bg"], "#000000", 0.18))
@@ -379,12 +379,6 @@ def _photo(pen, d, img, x, cy, p, family, theme, S, W):
     for tx in (x0 + fw * 0.2, x0 + fw * 0.8):  # tape
         d.polygon([(tx - 50 * S, y0 - 14 * S), (tx + 50 * S, y0 - 20 * S), (tx + 52 * S, y0 + 16 * S),
                    (tx - 48 * S, y0 + 22 * S)], fill="#f3e3a3")
-    credit = str(p.get("_credit") or "")
-    if credit:
-        fc = get_font(20 * S, family, False)
-        while d.textlength(credit, font=fc) > fw - 30 * S and len(credit) > 10:
-            credit = credit[:-4] + "…"
-        d.text((x0 + fw - border, y0 + fh - 17 * S), credit, font=fc, fill="#666666", anchor="rm")
     label = p.get("label")
     if label and label != p.get("query"):
         fl = get_font(36 * S, family, True)
@@ -584,6 +578,7 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
     figures, props, fig_xs, prop_xs, panel_wide, fig_h = layout(slide, style, W, S)
 
     # ---------- props (behind figures)
+    shown_credits = []
     for pi, (p, x) in enumerate(zip(props, prop_xs)):
         if p.get("_part") == 2 and ("part", 2) in hidden:
             continue
@@ -617,6 +612,8 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
         if name == "photo":
             if p.get("_path"):
                 _safe(_photo, pen, d, img, x, 560 * S, p, family, theme, S, W)
+                if p.get("_credit"):
+                    shown_credits.append(str(p["_credit"]))
             elif style.get("preview"):
                 _safe(_sign, pen, d, x, 560 * S, "Real picture: " + str(p.get("query") or "?"), family, theme, S, W)
             continue
@@ -697,6 +694,8 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
 
     if slide.get("_endscreen"):
         _endscreen_boxes(d, theme, S, W)
+    if shown_credits and style.get("credits_on_screen", True):
+        _safe(_credits, d, shown_credits, family, theme, S, W, H)
     _watermark(img, d, style, theme, family, S, W, H)
     crop = None
     cam = anim.get("cam")
@@ -728,6 +727,39 @@ def _endscreen_boxes(d, theme, S, W):
     cx, cy, r = x0 - 220 * S, 560 * S, 120 * S
     for a in range(0, 360, 20):
         d.arc([cx - r, cy - r, cx + r, cy + r], a, a + 10, fill=col, width=4 * S)
+
+
+def fit_credit(d, credit, font, maxw):
+    """Shorten a credit to fit, cutting the author's name, never the license ("…, CC BY 4.0, via Wikimedia
+    Commons" stays whole — that part is what the license asks for)."""
+    if d.textlength(credit, font=font) <= maxw:
+        return credit
+    parts = credit.split(", ")
+    if len(parts) >= 3:
+        tail = ", " + ", ".join(parts[-2:])
+        who = ", ".join(parts[:-2])
+        while who and d.textlength("Photo: " + who + "…" + tail, font=font) > maxw:
+            who = who[:-1]
+        return (who.rstrip() + "…" if who else "") + tail
+    return credit
+
+
+def _credits(d, credits, family, theme, S, W, H):
+    """Picture credits, small, in the lower-right corner — just inside the area the camera push never crops,
+    so they stay readable the whole time the picture is on screen."""
+    f = get_font(19 * S, family, False)
+    right, bottom = W * 0.915, H * 0.902
+    maxw = W * 0.55
+    lines = [("Photo: " if not c.lower().startswith("photo") else "") + fit_credit(d, c, f, maxw - 60 * S)
+             for c in dict.fromkeys(credits)][:2]
+    lh = 26 * S
+    tw = max(d.textlength(l, font=f) for l in lines)
+    top = bottom - lh * len(lines)
+    pill = _mix(theme["bg"], "#000000" if not _is_dark(theme["bg"]) else "#ffffff", 0.06)
+    d.rounded_rectangle([right - tw - 18 * S, top - 8 * S, right + 12 * S, bottom + 6 * S], radius=12 * S,
+                        fill=pill)
+    for k, l in enumerate(lines):
+        d.text((right, top + lh * (k + 0.5)), l, font=f, fill=theme["sub"], anchor="rm")
 
 
 def _watermark(img, d, style, theme, family, S, W, H):

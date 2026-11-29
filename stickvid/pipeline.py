@@ -27,15 +27,16 @@ DEFAULTS = {
     "section_colors": True, "backdrop": True, "texture": True,   # livelier slides
     "balanced": True, "combine_qa": True, "auto_visuals": True,  # smarter layout
     "camera_moves": True, "icons": True,                         # push in toward graphics; Lucide icons
-    "reveal_timing": "early",
+    "reveal_timing": "early",    # early | spoken | all — when graphics appear on a slide
     "desc_ai": True, "desc_hashtags": 3, "desc_learn": True, "desc_chapters": True, "desc_credits": True,
     "desc_footer": "", "desc_cta": "",
     "queue_autostart": True, "suggest_related": True,
     "wiki_images": True,          # pictures from the topic's Wikipedia article (free for monetized videos only)
     "wiki_images_every": 2,       # at most one slide in N gets one
-    "photo_allow_sa": False,      # also allow CC BY-SA pictures (off: public domain, CC0, CC BY only)    # early | spoken | all — when graphics appear on a slide
-    "open_question": False, "no_filler": True, "emphasis": True, "analogies": True, "recap": True,
-    "kinetic": True,                   # start with a question; drop "stay tuned" lines
+    "photo_allow_sa": False,      # also allow CC BY-SA pictures (off: public domain, CC0, CC BY only)
+    "credits_on_screen": True,    # picture credits in the corner of the video while the picture is shown
+    "open_question": False, "no_filler": True,   # start with a question; drop "stay tuned" lines
+    "emphasis": True, "analogies": True, "recap": True, "kinetic": True,
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
     "music_path": "", "music_volume": 0.10, "burn_subtitles": False,
     "comfy_url": "http://127.0.0.1:8188", "comfy_workflow": "",
@@ -118,7 +119,7 @@ def style_from(settings, project=None):
                                    "show_section", "ground_line", "wobble")}
     for k in ("host_looks", "use_host_looks", "show_host_names", "watermark", "channel_name", "logo_path",
               "section_colors", "backdrop", "texture", "balanced", "combine_qa",
-              "auto_visuals", "icons", "kinetic"):
+              "auto_visuals", "icons", "kinetic", "credits_on_screen"):
         if k in settings:
             st[k] = settings[k]
     if project is not None:
