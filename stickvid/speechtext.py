@@ -363,13 +363,25 @@ KEY_NUMBER = re.compile(r"\d|\b(?:percent|hundred|thousand|million|billion|trill
                         r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b", re.I)
 
 
+TRANSITION = re.compile(r"^[\"“(]?(?:so|now|next|okay|ok|alright|all right|anyway|first|second|third|then|"
+                        r"also|plus|and|let'?s|moving on|on top of that|another|after that|before that|"
+                        r"in other words|basically)\b[ ,]", re.I)
+REVEAL = re.compile(r"(?:[:—–]|\.\.\.|…)\s*$")
+KEY_FACT = re.compile(r"\b(?:largest|biggest|smallest|fastest|slowest|oldest|youngest|first ever|only|never|"
+                      r"always|most|least|record|exactly|actually|really|every single|no one|nobody|all of)\b",
+                      re.I)
+
+
 def plan(text, lang="en", pause_k=1.0, speed=1.0, max_chars=300, emphasis=True):
     """[(text to speak, pause seconds after it, speed factor)] for a whole narration. The last pause is short —
     the video adds its own beat between slides.
     emphasis: a beat before a turn ("But…", "Here's the thing…", "It turns out…"), key numbers and exclamations
-    read a little slower so they land."""
+    read a little slower so they land.
+    emphasis="pace" (smart pacing) also: key facts and the answer after a question slower, quick transitions
+    ("So,", "Next,") a little faster, and a longer beat before a reveal (after a question, a colon or a dash)."""
     out = []
     sp = max(0.5, float(speed))
+    pace = emphasis == "pace"
     for s in sentences(normalize(text, lang), max_chars):
         for t, ms in pieces(s):
             k = 1.0
@@ -379,6 +391,20 @@ def plan(text, lang="en", pause_k=1.0, speed=1.0, max_chars=300, emphasis=True):
                     out[-1] = (prev[0], prev[1] + 0.28 * pause_k / sp, prev[2])
                 if KEY_NUMBER.search(t) or t.rstrip('"”’)').endswith("!"):
                     k = 0.92
+            if pace:
+                prev_t = out[-1][0].rstrip('"”’) ') if out else ""
+                after_question = prev_t.endswith("?")
+                if out and (after_question or REVEAL.search(prev_t)):
+                    p0 = out[-1]  # a beat before the answer / the reveal
+                    out[-1] = (p0[0], p0[1] + 0.32 * pause_k / sp, p0[2])
+                if after_question:
+                    k = min(k, 0.93)          # the answer lands a little slower
+                elif KEY_FACT.search(t):
+                    k = min(k, 0.95)
+                elif TRANSITION.search(t) and len(t) < 90 and k == 1.0 and not t.rstrip('"”’) ').endswith("?"):
+                    k = 1.05                  # "So, next…" doesn't need to be slow
+                if t.rstrip('"”’) ').endswith("?"):
+                    ms = ms * 1.15            # let a question hang for a moment
             out.append((t, vary(ms) * pause_k / sp / 1000.0, k))
     if out:
         out[-1] = (out[-1][0], 0.05, out[-1][2])

@@ -34,6 +34,10 @@ DEFAULTS = {
     "wiki_images": True,          # pictures from the topic's Wikipedia article (free for monetized videos only)
     "wiki_images_every": 2,       # at most one slide in N gets one
     "photo_allow_sa": False,      # also allow CC BY-SA pictures (off: public domain, CC0, CC BY only)
+    "voice_polish": "clean",      # off / clean / warm / crisp / radio (voicefx.py)
+    "smart_pacing": True,         # slower on key facts and answers, quicker transitions, a beat before reveals
+    "pron_check": False,          # listen back with speech-to-text and flag misread words (needs faster-whisper)
+    "pron_model": "small",        # Whisper size: base / small / medium
     "review_pictures": False,     # show every real picture before rendering: keep / swap / remove
     "factcheck_mode": "fix",      # fact check: "fix" the lines it finds, or only "flag" them
     "src_nasa": True,             # when Commons has nothing: NASA Image Library (public domain; no people/logos)
@@ -249,6 +253,35 @@ def apply_review(slides, items, s):
                      _caption=it.get("caption", "") if s.get("photo_captions", True) else "")
     for i, ks in drop.items():
         slides[i]["props"] = [p for k, p in enumerate(slides[i].get("props") or []) if k not in ks]
+
+
+def pronunciation_pass(slides, wavs, s, out_dir, log=print, check=None):
+    """Optional: listen back to every slide's voice and list words that came out wrong
+    (pronunciation_check.txt). Never stops the video: problems are only reported."""
+    if not s.get("pron_check"):
+        return []
+    from . import pronounce
+    from .tts import voice_lang
+    if not pronounce.available():
+        log("Pronunciation check skipped: the checker isn't installed yet (Voice tab → Install).")
+        return []
+    if str(s.get("voice", "")).startswith("silent"):
+        return []
+    log("Listening back for misread words…")
+    try:
+        lang = voice_lang(s.get("voice", ""), s)
+        issues = pronounce.check(slides, wavs, lang, s.get("pron_model", "small"), s.get("device", "auto"), log,
+                                 cancel=(lambda: check() or False) if check else None)
+    except Cancelled:
+        raise
+    except Exception as e:
+        log(f"Pronunciation check skipped: {e}")
+        return []
+    with open(os.path.join(out_dir, "pronunciation_check.txt"), "w", encoding="utf-8") as f:
+        f.write(pronounce.report(issues))
+    log(f"Pronunciation check: {len(issues)} word(s) to listen to" if issues else
+        "Pronunciation check: every word sounded like the script")
+    return issues
 
 
 def picture_license_text(credits, s):
@@ -584,12 +617,13 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         return voices[min(i, 2)]
 
     engines = {}
-    voice_wavs, wavs, durs, leads, reveals = [], [], [], [], []
+    voice_wavs, wavs, durs, leads, reveals, raw_wavs = [], [], [], [], [], []
     from .tts import apply_pronunciations
     pron = s.get("pronunciations") or {}
     pause = float(s["pause_after"]) * voice_style(s["voice_style"])["pause"]
     common = [s["voice_style"], s["tts_speed"], s.get("clone_sample", ""), s.get("openai_style"), pron,
-              ("read2" if s.get("smart_reading", True) else "plain") + ("+emph" if s.get("emphasis", True) else "")]
+              ("read2" if s.get("smart_reading", True) else "plain") + ("+emph" if s.get("emphasis", True) else "")
+              + ("+pace" if s.get("emphasis", True) and s.get("smart_pacing", True) else "")]
     for i, sl in enumerate(slides):
         check()
         vid = voice_for(sl)
@@ -600,6 +634,14 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             tmp = p + ".part.wav"
             engines[vid].synth(apply_pronunciations(sl["narration"], pron), tmp)
             os.replace(tmp, p)
+        raw_wavs.append(p)
+        pol = s.get("voice_polish", "clean")
+        if pol and pol != "off" and not vid.startswith("silent"):
+            pp = p[:-4] + f"_{pol}.wav"
+            if not os.path.isfile(pp):
+                from .voicefx import polish
+                polish(p, pp, pol)
+            p = pp
         voice_wavs.append(p)
         fx = sfx.pick_effect(sl, slides[i - 1] if i else None, s.get("sfx", "off"))
         lead = 0.0
@@ -628,6 +670,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         prog("Recording narration", i + 1, n, 0.25, 0.55)
     engines.clear()
     log(f"Narration ready: {fmt_ts(sum(durs))} total ({time.time() - t0:.0f}s)")
+    pron_issues = pronunciation_pass(slides, raw_wavs, s, out_dir, log, check)
 
     # 3. segments
     encoder = s["encoder"]
@@ -801,7 +844,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         run_quiet(cmd, cwd=out_dir)
         os.remove(body)
     log(f"Finished: {final}  ({fmt_ts(total)})")
-    result = {"video": final, "duration": total, "srt": os.path.join(out_dir, "subtitles.srt"),
+    result = {"video": final, "duration": total, "pron_issues": pron_issues, "srt": os.path.join(out_dir, "subtitles.srt"),
               "description": os.path.join(out_dir, "youtube_description.txt"), "folder": out_dir}
 
     # 6. extras

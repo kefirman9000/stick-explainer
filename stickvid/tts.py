@@ -564,6 +564,8 @@ def make_tts(settings, log=print):
     speed = float(settings.get("tts_speed", 1.0)) * style(st)["speed"]
     smart, pk = settings.get("smart_reading", True), style(st)["pause"]
     emph = settings.get("emphasis", True)
+    if emph and settings.get("smart_pacing", True):
+        emph = "pace"
     kind, _, rest = vid.partition(":")
     if kind == "kokoro":
         return KokoroTTS(rest or "af_heart", speed, settings.get("device", "auto"), log, smart, pk, emph)

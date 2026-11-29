@@ -586,6 +586,15 @@ class App(tk.Tk):
         sl.pack(side="left", padx=6)
         self.speed_var.trace_add("write", lambda *a: sl.configure(text=f"{self.speed_var.get():.2f}×"))
         sl.configure(text=f"{self.speed_var.get():.2f}×")
+        self._voice_sound_vars()
+        vs = ttk.Frame(g)
+        vs.grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        ttk.Label(vs, text="Voice polish").pack(side="left", padx=(0, 8))
+        ttk.Combobox(vs, textvariable=self.polish_var, values=list(self.POLISH), state="readonly", width=30).pack(
+            side="left")
+        ttk.Checkbutton(vs, text="Smart pacing", variable=self.pace_var).pack(side="left", padx=(16, 0))
+        ttk.Checkbutton(vs, text="Check pronunciation (listens back; install it in the Voice tab)",
+                        variable=self.pronchk_var).pack(side="left", padx=(16, 0))
         self.theme_var = tk.StringVar(value=self.s["theme"])
         lab("Look", 2, 0)
         ttk.Combobox(g, textvariable=self.theme_var, values=list(THEMES), state="readonly", width=22).grid(
@@ -748,6 +757,9 @@ class App(tk.Tk):
         res["folder"] = folder
         res["project"] = proj
         res["related"] = related
+        if res.get("pron_issues"):
+            issues = res["pron_issues"]
+            self.q.put(("call", lambda: self.show_pron_issues(issues, proj)))
         if opts["upload"] in youtube.PRIVACY + ["scheduled"]:
             step("Uploading to YouTube…")
             yt = self._youtube(settings)
@@ -1938,6 +1950,28 @@ class App(tk.Tk):
                         variable=self.emph_var).pack(side="left", padx=(12, 0))
         ttk.Button(rd, text="Show what it'll say", style="Small.TButton", command=self.show_reading).pack(
             side="left", padx=8)
+        self._voice_sound_vars()
+        ttk.Label(v, text="Sound").grid(row=10, column=0, sticky="w")
+        sd = ttk.Frame(v)
+        sd.grid(row=10, column=1, columnspan=2, sticky="w", padx=6, pady=4)
+        ttk.Label(sd, text="Voice polish").pack(side="left")
+        ttk.Combobox(sd, textvariable=self.polish_var, values=list(self.POLISH), state="readonly", width=30).pack(
+            side="left", padx=(4, 12))
+        ttk.Checkbutton(sd, text="Smart pacing (key facts and answers slower, transitions quicker, a beat before "
+                                 "reveals)", variable=self.pace_var).pack(side="left")
+        ttk.Label(v, text="Listen back").grid(row=11, column=0, sticky="w")
+        pc = ttk.Frame(v)
+        pc.grid(row=11, column=1, columnspan=2, sticky="w", padx=6, pady=4)
+        ttk.Checkbutton(pc, text="Check pronunciation after recording (speech-to-text listens and lists misread "
+                                 "words)", variable=self.pronchk_var).pack(side="left")
+        ttk.Label(pc, text="Accuracy").pack(side="left", padx=(12, 4))
+        ttk.Combobox(pc, textvariable=self.pron_model_var, values=["base", "small", "medium"], state="readonly",
+                     width=8).pack(side="left")
+        self.pron_status = tk.StringVar()
+        ttk.Label(pc, textvariable=self.pron_status, foreground=theme.MUTED).pack(side="left", padx=8)
+        self.pron_install_btn = ttk.Button(pc, text="Install checker (~100 MB)", style="Small.TButton",
+                                           command=self.install_pron_checker)
+        self._pron_refresh()
 
         bl = ttk.LabelFrame(f, text="Signature voice — blend two Kokoro voices into one that's only yours", padding=10)
         bl.pack(fill="x", pady=(10, 0))
@@ -2005,6 +2039,102 @@ class App(tk.Tk):
         ttk.Button(pr, text="▶ Test", command=self.test_pron).pack(side="left", padx=6, anchor="n")
         self.cloud_voices = self.s.get("cloud_voice_cache", {})
         self.rebuild_voice_list()
+
+    POLISH = {"Off (as recorded)": "off", "Clean — light touch (recommended)": "clean",
+              "Warm — fuller, softer highs": "warm", "Crisp — clearer, brighter": "crisp",
+              "Radio — punchy broadcast": "radio"}
+
+    def _voice_sound_vars(self):
+        """Shared by the Voice tab and Easy → More options."""
+        if hasattr(self, "polish_var"):
+            return
+        cur = self.s.get("voice_polish", "clean")
+        self.polish_var = tk.StringVar(value=next((k for k, v in self.POLISH.items() if v == cur),
+                                                  "Clean — light touch (recommended)"))
+        self.pace_var = tk.BooleanVar(value=self.s.get("smart_pacing", True))
+        self.pronchk_var = tk.BooleanVar(value=self.s.get("pron_check", False))
+        self.pron_model_var = tk.StringVar(value=self.s.get("pron_model", "small"))
+
+    def _pron_refresh(self):
+        from stickvid import pronounce
+        if not hasattr(self, "pron_status"):
+            return
+        if pronounce.available():
+            self.pron_status.set("✓ checker installed")
+            self.pron_install_btn.pack_forget()
+        else:
+            self.pron_status.set("not installed yet —")
+            self.pron_install_btn.pack(side="left")
+
+    def install_pron_checker(self):
+        from stickvid import pronounce
+        if not messagebox.askyesno("Pronunciation checker",
+                                   "Install the pronunciation checker (faster-whisper, about 100 MB)?\n\n"
+                                   "It runs on your PC. The listening model (~250-500 MB) downloads the first "
+                                   "time it's used."):
+            return
+        self.run_bg("Installing the pronunciation checker", lambda: pronounce.install(self.log),
+                    lambda ok: (self._pron_refresh(), ok and self.pronchk_var.set(True)))
+
+    def show_pron_issues(self, issues, project=None):
+        """After a render: the words that came out wrong, each with a box to type how it should be said."""
+        if not issues:
+            return
+        win = tk.Toplevel(self)
+        win.title("Words to check")
+        win.geometry(self._scaled(860, 560))
+        ttk.Label(win, text=f"{len(issues)} word(s) didn't sound like the script", style="H.TLabel",
+                  padding=(14, 12, 14, 2)).pack(anchor="w")
+        ttk.Label(win, text="Type how each should be said (e.g. Nguyen → win), ▶ to hear it, then save. "
+                            "The next render re-records only the slides that change. The listener can mishear "
+                            "too, so leave a row empty to ignore it.", foreground=theme.MUTED, wraplength=820,
+                  padding=(14, 0, 14, 8)).pack(anchor="w")
+        outer = ttk.Frame(win, padding=(14, 0))
+        outer.pack(fill="both", expand=True)
+        cv = tk.Canvas(outer, highlightthickness=0)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        g = ttk.Frame(cv)
+        cv.create_window(0, 0, window=g, anchor="nw")
+        g.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        for c, h in enumerate(["Slide", "Word", "Sounded like", "Say it like", ""]):
+            ttk.Label(g, text=h, font=("", 10, "bold")).grid(row=0, column=c, sticky="w", padx=6, pady=4)
+        known = self.s.get("pronunciations") or {}
+        rows, seen = [], set()
+        for x in issues:
+            if x["word"].lower() in seen:
+                continue
+            seen.add(x["word"].lower())
+            r = len(rows) + 1
+            ttk.Label(g, text=str(x["slide"] + 1)).grid(row=r, column=0, sticky="w", padx=6)
+            ttk.Label(g, text=x["word"]).grid(row=r, column=1, sticky="w", padx=6)
+            ttk.Label(g, text=f"“{x['heard']}”", foreground=theme.MUTED).grid(row=r, column=2, sticky="w", padx=6)
+            var = tk.StringVar(value=known.get(x["word"], ""))
+            ttk.Entry(g, textvariable=var, width=24).grid(row=r, column=3, sticky="w", padx=6)
+            ttk.Button(g, text="▶", width=3, command=lambda w=x["word"], v=var: self._speak(
+                v.get().strip() or w)).grid(row=r, column=4, padx=4)
+            rows.append((x["word"], var))
+        bar = ttk.Frame(win, padding=14)
+        bar.pack(fill="x")
+
+        def save():
+            table = dict(self.s.get("pronunciations") or {})
+            n = 0
+            for w, v in rows:
+                if v.get().strip():
+                    table[w] = v.get().strip()
+                    n += 1
+            self.s["pronunciations"] = table
+            if hasattr(self, "pron_box"):
+                self.pron_box.delete("1.0", "end")
+                self.pron_box.insert("1.0", "\n".join(f"{k} = {v}" for k, v in table.items()))
+            self.save_settings()
+            self.log(f"Saved {n} pronunciation fix(es) — render again to re-record those slides")
+            win.destroy()
+        ttk.Button(bar, text="Save to my pronunciation list", style="Accent.TButton", command=save).pack(side="right")
+        ttk.Button(bar, text="Close", command=win.destroy).pack(side="right", padx=8)
 
     SIGNATURE = "★ My signature voice"
 
@@ -2508,6 +2638,8 @@ class App(tk.Tk):
         def done(res):
             if res and res.get("video"):
                 self.last_result = res
+                if res.get("pron_issues"):
+                    self.show_pron_issues(res["pron_issues"], proj)
                 if messagebox.askyesno("Done", f"Video finished ({fmt_ts(res['duration'])}).\n\nOpen the folder?"):
                     open_path(os.path.dirname(res["video"]))
             elif res and res.get("images"):
@@ -3111,6 +3243,11 @@ class App(tk.Tk):
                      channel_lessons=self.lessons_box.get("1.0", "end").strip(), use_lessons=self.lessons_on.get())
         if hasattr(self, "pron_box"):
             s["pronunciations"] = tts.parse_pronunciations(self.pron_box.get("1.0", "end"))
+        if hasattr(self, "polish_var"):
+            s["voice_polish"] = self.POLISH.get(self.polish_var.get(), "clean")
+            s["smart_pacing"] = bool(self.pace_var.get())
+            s["pron_check"] = bool(self.pronchk_var.get())
+            s["pron_model"] = self.pron_model_var.get()
         if hasattr(self, "pics_on"):
             s["real_pictures"] = self.pics_on.get()
             s["wiki_images"] = self.wiki_on.get()
