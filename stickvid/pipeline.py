@@ -622,7 +622,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     pron = s.get("pronunciations") or {}
     pause = float(s["pause_after"]) * voice_style(s["voice_style"])["pause"]
     common = [s["voice_style"], s["tts_speed"], s.get("clone_sample", ""), s.get("openai_style"), pron,
-              ("read2" if s.get("smart_reading", True) else "plain") + ("+emph" if s.get("emphasis", True) else "")
+              ("read3" if s.get("smart_reading", True) else "plain") + ("+emph" if s.get("emphasis", True) else "")
               + ("+pace" if s.get("emphasis", True) and s.get("smart_pacing", True) else "")]
     for i, sl in enumerate(slides):
         check()

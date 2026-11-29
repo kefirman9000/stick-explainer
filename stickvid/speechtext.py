@@ -219,11 +219,42 @@ def numbers(t):
     return t
 
 
+LETTER_NAMES = {"A": "Ay", "B": "Bee", "C": "See", "D": "Dee", "E": "Ee", "F": "Eff", "G": "Gee", "H": "Aitch",
+                "I": "Eye", "J": "Jay", "K": "Kay", "L": "Ell", "M": "Em", "N": "En", "O": "Oh", "P": "Pee",
+                "Q": "Cue", "R": "Ar", "S": "Ess", "T": "Tee", "U": "You", "V": "Vee", "W": "Double-you",
+                "X": "Ex", "Y": "Why", "Z": "Zee"}
+# words that start a new sentence rather than being a surname ("Plan A. Then…", "World War I. The…")
+_SENT_START = set("""a an and as at but by for from he her his how i if in is it its my no not now of on once or
+our she so some that the their then there these they this those to we what when where which while who why
+with yet you after before during since until although because however meanwhile still today later soon
+next first finally also many most one two three""".split())
+_INITIALS = re.compile(r"(?<![\w.])((?:[A-Z]\.\s?){1,3})(?=\s*([A-Z][a-z'’]+))")
+
+
+def initials(t):
+    """'John F. Kennedy' -> 'John Eff Kennedy', 'J. R. R. Tolkien' -> 'Jay Ar Ar Tolkien'. Without this the
+    voice stops at the dot as if the sentence ended, and a middle 'I.' or 'V.' is read as a Roman numeral."""
+    def rep(m):
+        nxt = m.group(2)
+        if nxt.lower() in _SENT_START:
+            return m.group(0)
+        letters = re.findall(r"[A-Z]", m.group(1))
+        before = t[:m.start()].rstrip()
+        prev = re.search(r"([A-Za-z'’]+)$", before)
+        # one initial needs a first name before it ("John F. Kennedy"); two or more are clearly initials
+        if len(letters) == 1 and not (prev and prev.group(1)[:1].isupper()
+                                      and prev.group(1).lower() not in _SENT_START):
+            return m.group(0)
+        return " ".join(LETTER_NAMES[x] for x in letters) + " "
+    return re.sub(r"\s{2,}", " ", _INITIALS.sub(rep, t))
+
+
 def normalize(text, lang="en"):
     """Text as a narrator would say it (English rules; other languages only get clean())."""
     t = clean(text)
     if not str(lang or "en").lower().startswith("en"):
         return t
+    t = initials(t)
     t = roman_in_text(t)
     t = numbers(t)
     for rx, to in ABBR:
