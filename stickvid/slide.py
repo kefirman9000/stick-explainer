@@ -254,6 +254,29 @@ BIG_PANELS = ("board", "whiteboard", "list", "chart", "photo", "steps", "cycle",
               "quote", "compare", "pros_cons", "pyramid", "definition")
 
 
+def resolve_any(name, style=None):
+    """A built-in doodle prop, else a Lucide icon ("icon:castle"), else None."""
+    if not name:
+        return None
+    n = str(name)
+    if n.startswith("icon:"):
+        return n if (style or {}).get("icons", True) else None
+    key = resolve_prop(n)
+    if key or not (style or {}).get("icons", True):
+        return key
+    from .icons import find
+    ic = find(n)
+    return "icon:" + ic if ic else None
+
+
+def draw_any(pen, key, x, y, size, theme, font_fn):
+    if key.startswith("icon:"):
+        from .icons import draw as draw_icon
+        draw_icon(pen, key[5:], x, y, size * 0.8, ink=theme["ink"], fill=theme["accent_light"])
+    else:
+        draw_prop(pen, key, x, y, size, theme["accent"], theme["accent_light"], font_fn)
+
+
 def balanced_positions(figures, props, W, fig_xs, prop_xs):
     """A steady, balanced layout: figures on the left every time (no flipping between slides), the graphic
     toward the middle, big charts and diagrams using the free width. Returns (fig_xs, prop_xs, wide panel?)."""
@@ -573,7 +596,7 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
         if name in ("text", "number", "big_text", "stat"):
             _sign(pen, d, x, 560 * S, label or "?", family, theme, S, W, big=True)
             continue
-        key = resolve_prop(name)
+        key = resolve_any(name, style)
         size = float(p.get("size") or 1.0)
         if key is None:
             _sign(pen, d, x, 560 * S, label or name.replace("_", " ").title(), family, theme, S, W)
@@ -587,8 +610,9 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
             cy = 590 * S
             br = psz * 0.68
             d.ellipse([x - br, cy - br, x + br, cy + br], fill=_mix(theme["bg"], theme["accent"], 0.13))
-        draw_prop(pen, key, x, cy, psz, theme["accent"], theme["accent_light"], font_fn)
-        if label:
+        draw_any(pen, key, x, cy, psz, theme, font_fn)
+        if label or key.startswith("icon:"):
+            label = label or name.replace("_", " ").replace("icon:", "").title()
             fl = get_font(38 * S, family, True)
             ly = cy + psz * 0.5 + 34 * S if key not in GROUNDED else cy - psz * 0.55 - 10 * S
             ly = min(ly, ground_y - 10 * S)
@@ -621,12 +645,11 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
         s = g["_facing"]
         hx, hy = g["head"]
         r = g["_head_r"]
-        holding = resolve_prop(fg.get("holding")) if ("holding", i) not in hidden else None
+        holding = resolve_any(fg.get("holding"), style) if ("holding", i) not in hidden else None
         if holding:
             hand = g_now["front_hand"]
-            draw_prop(pen, holding, hand[0] + s * 40 * S, hand[1] - 30 * S, 140 * S, theme["accent"],
-                      theme["accent_light"], font_fn)
-        above = resolve_prop(fg.get("above")) if ("above", i) not in hidden else None
+            draw_any(pen, holding, hand[0] + s * 40 * S, hand[1] - 30 * S, 140 * S, theme, font_fn)
+        above = resolve_any(fg.get("above"), style) if ("above", i) not in hidden else None
         say = (fg.get("say") or "").strip()
         think = (fg.get("think") or "").strip()
         if above:
@@ -636,7 +659,7 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
                 ax = hx - s * 120 * S
             else:
                 ax = hx
-            draw_prop(pen, above, ax, ay, 170 * S, theme["accent"], theme["accent_light"], font_fn)
+            draw_any(pen, above, ax, ay, 170 * S, theme, font_fn)
         if say:
             _bubble(pen, d, say, hx, hy - r, s, W, family, theme, S)
         elif think:
@@ -645,7 +668,16 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
     if slide.get("_endscreen"):
         _endscreen_boxes(d, theme, S, W)
     _watermark(img, d, style, theme, family, S, W, H)
-    return _finish(img, W0, H0, out_path)
+    crop = None
+    cam = anim.get("cam")
+    if cam and cam[0][0] == "prop" and cam[0][1] < len(prop_xs):
+        from .charts import ease
+        z = 1 + 0.08 * ease(cam[1])
+        cw, ch = W / z, H / z
+        fx = W / 2 + (prop_xs[cam[0][1]] - W / 2) * 0.7
+        cx0 = max(0, min(W - cw, fx - cw / 2))
+        crop = (int(cx0), 0, int(cx0 + cw), int(ch))  # top edge fixed: the headline never gets cut off
+    return _finish(img, W0, H0, out_path, crop)
 
 
 def _endscreen_boxes(d, theme, S, W):
@@ -691,7 +723,9 @@ def _watermark(img, d, style, theme, family, S, W, H):
             pass
 
 
-def _finish(img, W0, H0, out_path):
+def _finish(img, W0, H0, out_path, crop=None):
+    if crop:
+        img = img.crop(crop)
     img = img.resize((W0, H0), Image.LANCZOS)
     if out_path:
         img.save(out_path, optimize=False)

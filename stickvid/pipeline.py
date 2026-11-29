@@ -26,6 +26,7 @@ DEFAULTS = {
     "animate_charts": True,      # bars grow, lines draw, diagrams build in
     "section_colors": True, "backdrop": True, "texture": True,   # livelier slides
     "balanced": True, "combine_qa": True, "auto_visuals": True,  # smarter layout
+    "camera_moves": True, "icons": True,                         # push in toward graphics; Lucide icons
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
     "music_path": "", "music_volume": 0.10, "burn_subtitles": False,
     "comfy_url": "http://127.0.0.1:8188", "comfy_workflow": "",
@@ -108,7 +109,7 @@ def style_from(settings, project=None):
                                    "show_section", "ground_line", "wobble")}
     for k in ("host_looks", "use_host_looks", "show_host_names", "watermark", "channel_name", "logo_path",
               "section_colors", "backdrop", "texture", "balanced", "combine_qa",
-              "auto_visuals"):
+              "auto_visuals", "icons"):
         if k in settings:
             st[k] = settings[k]
     if project is not None:
@@ -401,7 +402,8 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             akey = "clip:" + clips[i]
         elif s.get("animate") and not generated[i] and animate.can_animate(sl):
             tl = animate.slide_timeline(sl, voice_wavs[i], max(0.2, durs[i] - leads[i]), seed=i * 13 + 7,
-                                        reveals=reveals[i], grow_on=s.get("animate_charts", True))
+                                        reveals=reveals[i], grow_on=s.get("animate_charts", True),
+                                        cam_on=s.get("camera_moves", True))
             if leads[i]:
                 tl = [((False, False, False, 0), leads[i])] + tl
             akey = _h(tl, imgs[i])
@@ -409,7 +411,9 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         concat = None
         if not os.path.isfile(p) and akey != "still" and not clips[i]:
             key = os.path.basename(imgs[i])[:-4]
-            sj, concat_text = animate.frame_jobs(sl, os.path.join(out_dir, "frames"), key, tl, reveals[i])
+            sj, concat_text = animate.frame_jobs(sl, os.path.join(out_dir, "frames"), key, tl, reveals[i],
+                                                 cam_id=animate.camera_target(sl) if s.get("camera_moves", True)
+                                                 else None)
             jobs += [(sl, style, path, anim) for path, anim in sj]
             concat = os.path.join(out_dir, "frames", f"{i + 1:04d}.txt")
             with open(concat, "w", encoding="utf-8") as f:

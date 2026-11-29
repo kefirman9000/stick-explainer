@@ -80,6 +80,25 @@ def reveal_schedule(slide, speech_dur):
 
 GROW_SECS = 1.0   # how long a chart or diagram takes to build itself
 GROW_STEPS = 10   # distinct drawings while it builds
+CAM_SECS = 1.3    # camera push-in toward the main graphic
+CAM_STEPS = 12
+
+
+def camera_target(slide):
+    """The reveal id the camera moves toward: the answer of a joined Q&A slide, else the biggest graphic."""
+    from .slide import BIG_PANELS
+    from .diagrams import resolve
+    props = [p for p in (slide.get("props") or []) if isinstance(p, dict)][:4]
+    if not props:
+        return None
+    for i, p in enumerate(props):
+        if p.get("_part") == 2:
+            return ("prop", i)
+    for i, p in enumerate(props):
+        n = (p.get("name") or "").lower()
+        if n in BIG_PANELS or resolve(n):
+            return ("prop", i)
+    return ("prop", 0) if len(props) == 1 else None
 
 
 def growable(slide):
@@ -93,7 +112,7 @@ def growable(slide):
     return out
 
 
-def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK, reveals=(), grow=()):
+def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK, reveals=(), grow=(), cam=None):
     """[(state, seconds)] where state = (talk, blink, alt, items revealed, growing item, grow step).
     grow: reveal ids that build themselves over GROW_SECS after they appear."""
     rng = random.Random(seed)
@@ -135,8 +154,14 @@ def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK, reveals=(), gro
             step = int((i * tick - t0) / GROW_SECS * GROW_STEPS)
             if 0 <= step < GROW_STEPS:
                 growing[i] = (gi, step + 1)  # never draw step 0 (empty) — the panel appears already moving
-    states = [(m, b, a, k, g[0], g[1]) for m, b, a, k, g in
-              zip(mouth.tolist(), blink.tolist(), alt.tolist(), shown, growing)]
+    camstep = [0] * n
+    t_cam = next((t0 for t0, rid in reveals if rid == cam), None) if cam is not None else None
+    if t_cam is not None:
+        for i in range(n):
+            camstep[i] = max(0, min(CAM_STEPS, int((i * tick - t_cam) / CAM_SECS * CAM_STEPS) + 1)) \
+                if i * tick >= t_cam else 0
+    states = [(m, b, a, k, g[0], g[1], c) for m, b, a, k, g, c in
+              zip(mouth.tolist(), blink.tolist(), alt.tolist(), shown, growing, camstep)]
     out = []
     for st in states:
         if out and out[-1][0] == st:
@@ -153,7 +178,7 @@ def can_animate(slide):
     return any(isinstance(f, dict) for f in (slide.get("figures") or [])) or bool(reveal_items(slide))
 
 
-def frame_jobs(slide, frames_dir, key, tl, reveals=()):
+def frame_jobs(slide, frames_dir, key, tl, reveals=(), cam_id=None):
     """Which pictures this slide's animation needs: ([(path, anim) still to draw], concat-list text)."""
     os.makedirs(frames_dir, exist_ok=True)
     order = [i for _, i in reveals]
@@ -163,12 +188,17 @@ def frame_jobs(slide, frames_dir, key, tl, reveals=()):
             continue
         k = st[3] if len(st) > 3 else len(order)
         gi, gs = (st[4], st[5]) if len(st) > 5 else (-1, GROW_STEPS)
+        cs = st[6] if len(st) > 6 else 0
         tag = f"_g{gi}-{gs}" if gi >= 0 and gs < GROW_STEPS else ""
+        if cs:
+            tag += f"_c{cs}"
         p = os.path.abspath(os.path.join(frames_dir, f"{key}_{int(st[0])}{int(st[1])}{int(st[2])}_{k}{tag}.png"))
         if not os.path.isfile(p):
             anim = {"talk": st[0], "blink": st[1], "alt": st[2], "hidden": set(order[k:])}
-            if tag:
+            if gi >= 0 and gs < GROW_STEPS:
                 anim["grow"] = {order[gi]: gs / GROW_STEPS}
+            if cs and cam_id is not None:
+                anim["cam"] = (cam_id, cs / CAM_STEPS)
             jobs.append((p, anim))
         paths[st] = p
     lines = ["ffconcat version 1.0"]
@@ -187,6 +217,6 @@ def build_frames(slide, style, frames_dir, key, tl, reveals=()):
     return text
 
 
-def slide_timeline(slide, wav_path, dur, seed, reveals=(), grow_on=True):
+def slide_timeline(slide, wav_path, dur, seed, reveals=(), grow_on=True, cam_on=False):
     return timeline(wav_path, dur, talks=talker_index(slide) >= 0, seed=seed, reveals=reveals,
-                    grow=growable(slide) if grow_on else ())
+                    grow=growable(slide) if grow_on else (), cam=camera_target(slide) if cam_on else None)

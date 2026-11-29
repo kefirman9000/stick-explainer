@@ -17,9 +17,10 @@ def _words(s):
 
 
 def is_question(sl):
-    cap = (sl.get("caption") or "").strip()
+    """The narrator ends by asking something (a question headline alone isn't enough: "How big?" over a
+    narration that already gives the answer is a statement)."""
     nar = (sl.get("narration") or "").strip()
-    return cap.endswith("?") or bool(re.search(r"\?[\"”’)]?\s*$", nar))
+    return bool(re.search(r"\?[\"”’)]?\s*$", nar))
 
 
 def _can_pair(a, b):

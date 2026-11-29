@@ -29,7 +29,7 @@ SCENE_RULES = f"""Each slide has:
     optional "holding": a prop name, optional "above": a prop name shown above the head,
     optional "say": a very short speech bubble (max 8 words), or "think": a short thought bubble.
 - "props": 0-2 props. Each: {{"name": ..., "position": ..., "label": optional short label}}.
-    Prop names: [{PROP_LIST}]
+    Prop names: [{PROP_LIST}] — or any simple everyday object or symbol in one or two words ("microscope", "castle", "virus", "satellite", "crown"); it's drawn as an icon.
     Special props: "board" (label = up to 4 short bullet lines separated by \\n),
                    "text" (label = a big number or short phrase, e.g. "72%"),
                    "sign" (label = short text on a sign),
@@ -46,6 +46,8 @@ SCENE_RULES = f"""Each slide has:
                      "compare" = two options side by side: {{"name": "compare", "left": "A", "right": "B", "left_items": [...], "right_items": [...]}} (use left "Pros", right "Cons" for pros and cons)
                      "pyramid" = levels from top (smallest) to bottom: {{"name": "pyramid", "items": [...]}}
                      "definition" = explain a key term: {{"name": "definition", "term": "...", "label": "plain-English meaning"}}
+                     "map" = WHERE something is or happened: {{"name": "map", "places": ["France", "Paris", "Texas"], "title": "optional"}} (countries, US states, major cities; add "points": [{{"label": "...", "lat": 0.0, "lon": 0.0}}] for other spots)
+                     "scale" = how big things are compared: {{"name": "scale", "unit": "m", "items": [{{"label": "Person", "value": 1.8}}, {{"label": "Blue whale", "value": 30}}]}} (real sizes, same unit)
                      Keep diagram text very short (2-5 words per item). A diagram usually goes with 0-1 figure and no other prop.
                    "chart_up", "chart_down", "bar_chart", "pie_chart" are just doodle icons (no numbers) — use them only as a symbol of growth / decline / data, never instead of a real chart when the narration gives numbers.{{photo_rule}}
 - "image_prompt": one short sentence describing the picture (used if the user renders with an image model).
@@ -265,6 +267,10 @@ def clean_slide(s, section=""):
              "position": str(f.get("position") or "").lower() or None}
         for k in ("holding", "above"):
             v = resolve_prop(f.get(k))
+            if not v and f.get(k):
+                from .icons import find as find_icon
+                ic = find_icon(str(f.get(k)))
+                v = "icon:" + ic if ic else None
             if v:
                 g[k] = v
         for k in ("say", "think"):
@@ -294,7 +300,11 @@ def clean_slide(s, section=""):
             name = p["name"]
         if name not in ("board", "whiteboard", "list", "text", "number", "big_text", "stat", "sign", "label",
                         "chart", "graph", "data_chart", "diagram", "photo", "picture", "image"):
-            name = resolve_prop(name) or "sign"
+            from .icons import find as find_icon
+            ic = None if resolve_prop(name) else find_icon(name)
+            if ic and not p.get("label") and ic.replace("-", " ") != name.replace("_", " "):
+                p = dict(p, label=name.replace("_", " ").title())  # "Bacteria", not the icon's own name "Bug"
+            name = resolve_prop(name) or ("icon:" + ic if ic else "sign")
         if name in ("graph", "data_chart", "diagram") and p.get("data"):
             name = "chart"
         if name == "picture" or name == "image":

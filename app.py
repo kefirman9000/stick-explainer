@@ -368,12 +368,14 @@ class App(tk.Tk):
         ttk.Combobox(o, textvariable=self.easy_fmt, state="readonly", width=16, font=big,
                      values=["One narrator", "Two hosts chatting"]).grid(row=0, column=3, sticky="w")
         ttk.Label(o, text="Voice", font=big).grid(row=0, column=4, sticky="w", padx=(30, 8))
-        self.easy_voice = tk.StringVar(value=next(iter(self.EASY_VOICES)))
-        ttk.Combobox(o, textvariable=self.easy_voice, state="readonly", width=26, font=big,
-                     values=list(self.EASY_VOICES)).grid(row=0, column=5, sticky="w")
+        self.easy_voice = tk.StringVar(value=self.s.get("easy_voice") or next(iter(self.EASY_VOICES)))
+        self.easy_voice_box = ttk.Combobox(o, textvariable=self.easy_voice, state="readonly", width=26, font=big,
+                                           values=self._easy_voice_names(), height=16)
+        self.easy_voice_box.grid(row=0, column=5, sticky="w")
+        if self.easy_voice.get() not in self._easy_voice_names():
+            self.easy_voice.set(next(iter(self.EASY_VOICES)))
         ttk.Button(o, text="▶", width=3, command=lambda: self._speak(
-            "Hi! This is how I'll sound in your video.", self.EASY_VOICES.get(self.easy_voice.get()))).grid(
-            row=0, column=6, padx=6)
+            "Hi! This is how I'll sound in your video.", self._easy_voice_id())).grid(row=0, column=6, padx=6)
 
         o2 = ttk.Frame(f)
         o2.pack(fill="x", pady=(0, 6))
@@ -472,8 +474,9 @@ class App(tk.Tk):
     def easy_options(self):
         """Snapshot of the Easy tab's choices (also used by Batch)."""
         lang = self.lang_var.get()
-        v1 = self.EASY_VOICES.get(self.easy_voice.get(), "kokoro:af_heart")
-        v2 = self.EASY_PARTNER.get(v1, "kokoro:am_michael")
+        v1 = self._easy_voice_id()
+        base = tts.parse_blend(v1.split(":", 1)[1])[0] if v1.startswith("kokoro:") else ""
+        v2 = self.EASY_PARTNER.get(v1) or ("kokoro:am_michael" if base[1:2] == "f" else "kokoro:af_heart")
         if lang != "English":
             v1, v2 = tts.LANGUAGE_VOICES.get(lang, (v1, v2))
         return {"minutes": int(self.easy_len.get().split()[0]), "duo": self.easy_fmt.get().startswith("Two"),
@@ -1357,6 +1360,30 @@ class App(tk.Tk):
         ttk.Button(rd, text="Show what it'll say", style="Small.TButton", command=self.show_reading).pack(
             side="left", padx=8)
 
+        bl = ttk.LabelFrame(f, text="Signature voice — blend two Kokoro voices into one that's only yours", padding=10)
+        bl.pack(fill="x", pady=(10, 0))
+        kv = [(v, f"{n} · {tts.lang_label(l)} · {g}") for v, n, l, g in tts.KOKORO_VOICES]
+        self._kokoro_names = {lab: v for v, lab in kv}
+        a0, b0, w0 = tts.parse_blend((self.s.get("voice_blend") or "af_heart+af_bella@0.3"))
+        self.blend_a = tk.StringVar(value=next((lab for v, lab in kv if v == a0), kv[0][1]))
+        self.blend_b = tk.StringVar(value=next((lab for v, lab in kv if v == (b0 or "af_bella")), kv[1][1]))
+        self.blend_w = tk.DoubleVar(value=w0 or 0.3)
+        ttk.Combobox(bl, textvariable=self.blend_a, values=[l for _, l in kv], state="readonly", width=30,
+                     height=20).pack(side="left")
+        ttk.Label(bl, text="+").pack(side="left", padx=6)
+        ttk.Combobox(bl, textvariable=self.blend_b, values=[l for _, l in kv], state="readonly", width=30,
+                     height=20).pack(side="left")
+        ttk.Scale(bl, from_=0.05, to=0.95, variable=self.blend_w, length=160).pack(side="left", padx=(12, 4))
+        self.blend_lbl = ttk.Label(bl, width=12)
+        self.blend_lbl.pack(side="left")
+        upd = lambda *a: self.blend_lbl.configure(  # noqa: E731
+            text=f"{round((1 - self.blend_w.get()) * 100)}% / {round(self.blend_w.get() * 100)}%")
+        self.blend_w.trace_add("write", upd)
+        upd()
+        ttk.Button(bl, text="▶ Hear it", command=lambda: self._speak(
+            "Hi! This is my signature voice for the channel.", self._blend_voice())).pack(side="left", padx=6)
+        ttk.Button(bl, text="Use for host 1", style="Accent.TButton", command=self.use_blend).pack(side="left")
+
         c = ttk.LabelFrame(f, text="Clone a voice (free, on this PC — run install_voice_clone.bat once)",
                            padding=10)
         c.pack(fill="x", pady=10)
@@ -1400,8 +1427,38 @@ class App(tk.Tk):
         self.cloud_voices = self.s.get("cloud_voice_cache", {})
         self.rebuild_voice_list()
 
+    SIGNATURE = "★ My signature voice"
+
+    def _easy_voice_names(self):
+        return ([self.SIGNATURE] if self.s.get("voice_blend") else []) + list(self.EASY_VOICES)
+
+    def _easy_voice_id(self):
+        if self.easy_voice.get() == self.SIGNATURE and self.s.get("voice_blend"):
+            return "kokoro:" + self.s["voice_blend"]
+        return self.EASY_VOICES.get(self.easy_voice.get(), "kokoro:af_heart")
+
+    def _blend_voice(self):
+        a = self._kokoro_names.get(self.blend_a.get(), "af_heart")
+        b = self._kokoro_names.get(self.blend_b.get(), "af_bella")
+        return tts.blend_id(a, b, self.blend_w.get())
+
+    def use_blend(self):
+        vid = self._blend_voice()
+        self.s["voice_blend"] = vid.split(":", 1)[1]
+        self.s["voice"] = vid
+        self.voice_labels[0].set("")
+        self.rebuild_voice_list()
+        self.easy_voice_box["values"] = self._easy_voice_names()
+        self.easy_voice.set(self.SIGNATURE)
+        self.save_settings()
+        self.log("Host 1 and the ★ Easy tab now use your signature voice.")
+
     def rebuild_voice_list(self):
         choices = [("silent", "Silent · preview timing only")]
+        if self.s.get("voice_blend"):
+            a, b, w = tts.parse_blend(self.s["voice_blend"])
+            if b:
+                choices.append((tts.blend_id(a, b, w), tts.blend_label(a, b, w)))
         choices += tts.local_voice_choices()
         if self.clone_var.get():
             choices.append((f"clone:{self.clone_var.get()}", f"Cloned · {os.path.basename(self.clone_var.get())}"
@@ -1566,6 +1623,12 @@ class App(tk.Tk):
                                  "builds in beside it (needs animation on)", variable=self.qa_on).pack(anchor="w")
         ttk.Checkbutton(sm, text="Add a graphic to plain slides that mention a number (68%, 1 in 4, $25 billion)",
                         variable=self.autov_on).pack(anchor="w")
+        self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", True))
+        self.icons_on = tk.BooleanVar(value=self.s.get("icons", True))
+        ttk.Checkbutton(sm, text="Camera moves — a gentle push toward the graphic when it appears", variable=self.cam_on
+                        ).pack(anchor="w")
+        ttk.Checkbutton(sm, text="Icon library — 2,000+ icons for things the built-in drawings don't cover "
+                                 "(Lucide, free for monetized videos)", variable=self.icons_on).pack(anchor="w")
 
         b = ttk.LabelFrame(f, text="Pictures", padding=10)
         b.pack(fill="x", pady=10)
@@ -2319,6 +2382,8 @@ class App(tk.Tk):
             s["tts_speed"] = round(float(self.speed_var.get()), 2)
             s["pause_after"] = float(self.pause_var.get())
             s["smart_reading"] = bool(self.smart_var.get())
+        if hasattr(self, "easy_voice"):
+            s["easy_voice"] = self.easy_voice.get()
         if hasattr(self, "vn_on"):
             s.update(verify_numbers=self.vn_on.get(), animate_charts=self.ac_on.get(), check_slides=self.cs_on.get())
             s["voice_filter"] = self.voice_filter.get()
@@ -2334,6 +2399,7 @@ class App(tk.Tk):
                      ground_line=self.ground_on.get(), wobble=round(float(self.wobble_var.get()), 2),
                      section_colors=self.seccol_on.get(), backdrop=self.backdrop_on.get(),
                      balanced=self.bal_on.get(), combine_qa=self.qa_on.get(), auto_visuals=self.autov_on.get(),
+                     camera_moves=self.cam_on.get(), icons=self.icons_on.get(),
                      texture=self.texture_on.get(),
                      image_mode=self.img_mode.get(), comfy_url=self.comfy_url.get().strip(),
                      comfy_workflow=self.comfy_wf.get().strip(), fade=float(self.fade_var.get()),

@@ -169,13 +169,31 @@ def voice_lang(vid, settings=None):
     """Language code a voice speaks ("en", "es", …) — decides which reading rules apply."""
     kind, _, rest = (vid or "").partition(":")
     if kind == "kokoro":
-        return KOKORO_LANG.get(rest, "en")[:2]
+        return KOKORO_LANG.get(parse_blend(rest)[0], "en")[:2]
     if kind == "piper":
         m = re.match(r"vits-piper-([a-z]{2})_", rest)
         return m.group(1) if m else "en"
     if kind in ("azure", "google"):
         return rest[:2].lower() or "en"
     return LANG_CODES.get((settings or {}).get("language", "English"), "en")
+
+
+def parse_blend(v):
+    """'af_heart+af_bella@0.3' -> ('af_heart', 'af_bella', 0.3); a plain id -> (id, None, 0)."""
+    m = re.match(r"^([a-z]{2}_[a-z]+)\+([a-z]{2}_[a-z]+)@([0-9.]+)$", v or "")
+    if not m:
+        return v, None, 0.0
+    return m.group(1), m.group(2), max(0.0, min(1.0, float(m.group(3))))
+
+
+def blend_id(a, b, w):
+    return f"kokoro:{a}+{b}@{round(float(w), 2)}"
+
+
+def blend_label(a, b, w):
+    na = next((n for v, n, _, _ in KOKORO_VOICES if v == a), a)
+    nb = next((n for v, n, _, _ in KOKORO_VOICES if v == b), b)
+    return f"Signature · {na} {round((1 - w) * 100)}% + {nb} {round(w * 100)}% · Kokoro blend"
 
 
 def local_voice_choices():
@@ -364,10 +382,24 @@ class KokoroTTS:
     def synth(self, text, out_path):
         if self.k is None:
             self._load()
-        lang = KOKORO_LANG.get(self.voice, "en-gb" if self.voice.startswith("b") else "en-us")
+        a, b, w = parse_blend(self.voice)
+        lang = KOKORO_LANG.get(a, "en-gb" if a.startswith("b") else "en-us")
+        voice = a
+        if b and w > 0:
+            try:  # a signature voice: mix the two voices' styles (Apache-2.0 voices, fine for monetized videos)
+                voice = self.k.get_voice_style(a) * (1 - w) + self.k.get_voice_style(b) * w
+            except Exception as e:
+                self.log(f"Couldn't blend voices ({e}); using {a}")
         plan = reading_plan(text, lang[:2], self.smart, self.pause_k, self.speed)
-        return _render(plan, lambda t: self.k.create(t, voice=self.voice, speed=float(self.speed), lang=lang),
-                       out_path, 24000)
+
+        def gen(t):
+            nonlocal voice
+            try:
+                return self.k.create(t, voice=voice, speed=float(self.speed), lang=lang)
+            except TypeError:  # an older kokoro-onnx that only takes voice names
+                voice = a
+                return self.k.create(t, voice=a, speed=float(self.speed), lang=lang)
+        return _render(plan, gen, out_path, 24000)
 
 
 def piper_installed(mid):

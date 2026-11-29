@@ -18,13 +18,15 @@ import re
 from .charts import _Ctx, mix, palette
 
 DIAGRAMS = ("steps", "cycle", "venn", "pictogram", "gauge", "quote", "compare", "pros_cons", "pyramid",
-            "definition")
+            "definition", "map", "scale")
 ALIASES = {"process": "steps", "flow": "steps", "flowchart": "steps", "timeline_steps": "steps", "loop": "cycle",
            "circle": "cycle", "overlap": "venn", "icons": "pictogram", "ratio": "pictogram",
            "meter": "gauge", "dial": "gauge", "speedometer": "gauge", "progress": "gauge", "quotation": "quote",
            "table": "compare", "versus": "compare", "vs": "compare", "proscons": "pros_cons", "pros_and_cons": "pros_cons",
            "hierarchy": "pyramid", "levels": "pyramid", "define": "definition", "dictionary": "definition",
-           "term": "definition"}
+           "term": "definition", "world_map": "map", "country_map": "map", "location_map": "map",
+           "size_comparison": "scale", "size": "scale", "to_scale": "scale", "how_big": "scale",
+           "scale_comparison": "scale", "height_comparison": "scale"}
 
 
 def resolve(name):
@@ -54,6 +56,11 @@ def sanitize(p):
     kind = resolve(p.get("name"))
     if not kind:
         return None
+    if kind == "map":
+        from .maps import sanitize as map_sanitize
+        return map_sanitize(p)
+    if kind == "scale":
+        return scale_sanitize(p)
     q = {"name": "compare" if kind == "pros_cons" else kind}
     if kind in ("steps", "cycle", "pyramid"):
         its = items_of(p, limit=6 if kind != "pyramid" else 5)
@@ -116,6 +123,9 @@ def draw(pen, d, x, cy, p, family, theme, S, W, wide=False, t=1.0):
     kind = resolve(p.get("name"))
     if not kind:
         return None
+    if kind == "map":
+        from .maps import draw as draw_map
+        return draw_map(pen, d, x, cy, p, family, theme, S, W, wide=wide, t=t)
     c = _Ctx(d, pen, theme, family, S)
     bw = (1300 if wide else 940) * S
     bh = 600 * S
@@ -123,7 +133,7 @@ def draw(pen, d, x, cy, p, family, theme, S, W, wide=False, t=1.0):
     box = (x0, cy - bh / 2, x0 + bw, cy + bh / 2)
     fn = {"steps": _steps, "cycle": _cycle, "venn": _venn, "pictogram": _pictogram, "gauge": _gauge,
           "quote": _quote, "compare": _compare, "pros_cons": _compare, "pyramid": _pyramid,
-          "definition": _definition}[kind]
+          "definition": _definition, "scale": _scale}[kind]
     from .charts import ease
     fn(c, box, p, ease(t))
     return kind
@@ -413,3 +423,79 @@ def _definition(c, box, p, e=1.0):
         lines = _wrap(c, p["label"], f2, x1 - x0 - 140 * S, 4)
         for i, l in enumerate(lines):
             c.d.text((tx, y0 + 290 * S + i * 58 * S), l, font=f2, fill=c.ink, anchor="lm")
+
+
+# ---------------------------------------------------------------- size comparison
+def scale_sanitize(p):
+    from .charts import parse_value
+    items = []
+    for it in (p.get("items") or p.get("data") or [])[:5]:
+        if not isinstance(it, dict):
+            continue
+        v = parse_value(it.get("value", it.get("size", it.get("height"))))[0]
+        lab = str(it.get("label") or it.get("name") or "").strip()
+        if v and v > 0 and lab:
+            items.append({"label": lab[:24], "value": v})
+    if len(items) < 2:
+        return None
+    q = {"name": "scale", "items": items, "unit": str(p.get("unit") or "")[:8]}
+    if p.get("title"):
+        q["title"] = str(p["title"])[:50]
+    return q
+
+
+def _scale(c, box, p, e=1.0):
+    """Things side by side, drawn to true scale on one floor. Anything too small to see gets a magnifier
+    bubble showing it enlarged, with how much bigger the biggest one is."""
+    from .charts import fmt
+    from .icons import find, draw as draw_icon
+    S = c.S
+    top = _title(c, box, p)
+    x0, _, x1, y1 = box
+    items = [i for i in (p.get("items") or []) if isinstance(i, dict) and i.get("value")]
+    items = sorted(items, key=lambda i: i["value"])
+    n = len(items)
+    floor = y1 - 70 * S
+    maxh = floor - top - 40 * S
+    vmax = max(i["value"] for i in items)
+    slot = (x1 - x0) / n
+    cols = palette(c.theme)
+    c.d.line([(x0 + 20 * S, floor), (x1 - 20 * S, floor)], fill=c.ink, width=int(4 * S))
+    unit = p.get("unit", "")
+    fl, fv = c.font(30, True), c.font(28)
+    for k, it in enumerate(items):
+        cx = x0 + slot * (k + 0.5)
+        col = cols[k % len(cols)]
+        h_true = maxh * it["value"] / vmax
+        h = h_true * e
+        ic = find(it["label"])
+        tiny = h_true < 34 * S
+        if not tiny:
+            if ic:
+                # icons are square: draw at the true height, sitting on the floor
+                bg = mix(c.panel, col, 0.25)
+                draw_icon(c.pen, ic, cx, floor - h / 2, h, ink=c.ink, fill=bg)
+            else:
+                bw = min(slot * 0.55, max(30 * S, h * 0.5))
+                c.d.rounded_rectangle([cx - bw / 2, floor - h, cx + bw / 2, floor], radius=min(14 * S, bw / 3),
+                                      fill=mix(c.panel, col, 0.55), outline=c.ink, width=int(3 * S))
+        else:
+            # true size is a speck: show it, and a magnifier bubble with it enlarged
+            c.d.ellipse([cx - 4 * S, floor - 8 * S, cx + 4 * S, floor], fill=c.ink)
+            if e > 0.6:
+                R = min(slot * 0.36, 120 * S)
+                by = floor - R - 60 * S
+                c.d.line([(cx, floor - 8 * S), (cx, by + R)], fill=c.sub, width=int(3 * S))
+                c.d.ellipse([cx - R, by - R, cx + R, by + R], fill=mix(c.panel, col, 0.18), outline=c.ink,
+                            width=int(4 * S))
+                if ic:
+                    draw_icon(c.pen, ic, cx, by, R * 1.1, ink=c.ink, fill=mix(c.panel, col, 0.4))
+                else:
+                    c.d.rounded_rectangle([cx - R * 0.3, by - R * 0.5, cx + R * 0.3, by + R * 0.5], radius=8 * S,
+                                          fill=mix(c.panel, col, 0.55))
+                ratio = round(vmax / it["value"])
+                c.d.text((cx, by - R - 26 * S), f"{fmt(ratio)}× smaller", font=c.font(24, True), fill=c.sub,
+                         anchor="mm")
+        f2, lab = c.fit(it["label"], slot - 20 * S, 30, 18, bold=True)
+        c.d.text((cx, floor + 26 * S), lab, font=f2, fill=c.ink, anchor="mm")
+        c.d.text((cx, floor + 56 * S), fmt(it["value"], unit), font=fv, fill=c.sub, anchor="mm")
