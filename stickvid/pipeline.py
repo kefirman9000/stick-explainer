@@ -27,7 +27,8 @@ DEFAULTS = {
     "section_colors": True, "backdrop": True, "texture": True,   # livelier slides
     "balanced": True, "combine_qa": True, "auto_visuals": True,  # smarter layout
     "camera_moves": True, "icons": True,                         # push in toward graphics; Lucide icons
-    "open_question": False, "no_filler": True,                   # start with a question; drop "stay tuned" lines
+    "open_question": False, "no_filler": True, "emphasis": True, "analogies": True, "recap": True,
+    "kinetic": True,                   # start with a question; drop "stay tuned" lines
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
     "music_path": "", "music_volume": 0.10, "burn_subtitles": False,
     "comfy_url": "http://127.0.0.1:8188", "comfy_workflow": "",
@@ -110,7 +111,7 @@ def style_from(settings, project=None):
                                    "show_section", "ground_line", "wobble")}
     for k in ("host_looks", "use_host_looks", "show_host_names", "watermark", "channel_name", "logo_path",
               "section_colors", "backdrop", "texture", "balanced", "combine_qa",
-              "auto_visuals", "icons"):
+              "auto_visuals", "icons", "kinetic"):
         if k in settings:
             st[k] = settings[k]
     if project is not None:
@@ -347,7 +348,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     pron = s.get("pronunciations") or {}
     pause = float(s["pause_after"]) * voice_style(s["voice_style"])["pause"]
     common = [s["voice_style"], s["tts_speed"], s.get("clone_sample", ""), s.get("openai_style"), pron,
-              ("read2" if s.get("smart_reading", True) else "plain")]
+              ("read2" if s.get("smart_reading", True) else "plain") + ("+emph" if s.get("emphasis", True) else "")]
     for i, sl in enumerate(slides):
         check()
         vid = voice_for(sl)

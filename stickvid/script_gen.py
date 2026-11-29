@@ -48,6 +48,7 @@ SCENE_RULES = f"""Each slide has:
                      "definition" = explain a key term: {{"name": "definition", "term": "...", "label": "plain-English meaning"}}
                      "map" = WHERE something is or happened: {{"name": "map", "places": ["France", "Paris", "Texas"], "title": "optional"}} (countries, US states, major cities; add "points": [{{"label": "...", "lat": 0.0, "lon": 0.0}}] for other spots)
                      "scale" = how big things are compared: {{"name": "scale", "unit": "m", "items": [{{"label": "Person", "value": 1.8}}, {{"label": "Blue whale", "value": 30}}]}} (real sizes, same unit)
+                     "kinetic" = big words for the most memorable line (see below)
                      Keep diagram text very short (2-5 words per item). A diagram usually goes with 0-1 figure and no other prop.
                    "chart_up", "chart_down", "bar_chart", "pie_chart" are just doodle icons (no numbers) — use them only as a symbol of growth / decline / data, never instead of a real chart when the narration gives numbers.{{photo_rule}}
 - "image_prompt": one short sentence describing the picture (used if the user renders with an image model).
@@ -80,7 +81,7 @@ PHOTO_RULE = (',\n                   "photo" — a REAL picture from Wikimedia C
 
 def scene_rules(min_w, max_w, photos=True):
     return (SCENE_RULES.replace("{min_w}", str(min_w)).replace("{max_w}", str(max_w))
-            .replace("{photo_rule}", PHOTO_RULE if photos else "."))
+            .replace("{photo_rule}", PHOTO_RULE if photos else ".") + "\n" + KINETIC_RULE)
 
 
 class OllamaError(RuntimeError):
@@ -440,7 +441,8 @@ The last section is a short recap with a closing thought. Points must be factual
 
 
 def write_section(llm, outline, idx, words, tone, prev_tail, log=print, cancel=None, source=None,
-                  fmt="narrator", speakers=("Narrator",), language="", photos=True, lessons="", open_question=False):
+                  fmt="narrator", speakers=("Narrator",), language="", photos=True, lessons="", open_question=False,
+                  analogies=True):
     sec = outline["sections"][idx]
     src_block = ""
     if source:
@@ -463,6 +465,7 @@ Target: about {words} words of narration split into about {n_slides} slides.
 {('The previous slide ended with: "' + prev_tail + '". Continue smoothly, do not repeat it or re-introduce the video.') if prev_tail else (OPEN_QUESTION_RULE if open_question else 'This is the very start of the video: open with a strong hook — a surprising fact or a vivid moment, not an announcement of what the video is about.')}
 {'This is the last section: wrap up with a short closing thought. No "thanks for watching", no asking to like or subscribe.' if idx == len(outline['sections']) - 1 else 'Do not wrap up the whole video yet.'}
 {FILLER_RULE}
+{ANALOGY_RULE if analogies and idx not in (0, len(outline['sections']) - 1) else ''}
 {src_block}{lang_rule(language)}{('Lessons from this channel (follow them): ' + lessons) if lessons else ''}
 {format_rules(fmt, list(speakers))}
 
@@ -531,10 +534,45 @@ def narration_only_section(llm, outline, idx, words, prev_tail, log=print, cance
 
 from .filler import PROMPT_RULE as FILLER_RULE, strip_filler  # noqa: E402
 
+ANALOGY_RULE = ("Explain the hardest idea in this section with one everyday analogy (\"a cell membrane works like a "
+                "nightclub bouncer\"), and make that slide's picture show the analogy itself.")
+KINETIC_RULE = ("For the single most memorable line of a section, you may use a slide whose only visual is "
+                "{\"name\": \"kinetic\", \"label\": \"the line, max 12 words\"} (no figures): the words appear big "
+                "as they're spoken. At most one per section.")
+
 OPEN_QUESTION_RULE = ("This is the very start of the video. The FIRST slide is just one intriguing question about the "
                       "subject that the video will answer (one sentence ending with '?', e.g. \"Why does ice float "
                       "when almost every other solid sinks?\"). Its caption is that same question, and the figure "
                       "uses the 'think' pose. The next slides start answering it.")
+
+
+def recap_slide(llm, outline, slides, log=print, cancel=None):
+    """A whiteboard with the 3-4 main points, near the end. Uses the section titles if the model can't help."""
+    body = " ".join(s["narration"] for s in slides)[-6000:]
+    pts, line = [], ""
+    try:
+        data = llm.chat_json("You summarize explainer videos. Reply with JSON only.",
+                             f"Video: {outline['title']}\nScript (end part): {body}\n\nGive the 3 or 4 things a viewer "
+                             "should remember, each 3-7 words, and one or two natural spoken sentences that sum them "
+                             "up (no 'thanks for watching').\nReturn JSON: {\"points\": [\"...\"], \"line\": \"...\"}",
+                             log=log, cancel=cancel)
+        if isinstance(data, dict):
+            pts = [str(p).strip(" .") for p in (data.get("points") or []) if str(p).strip()][:4]
+            line = strip_filler(str(data.get("line") or "").strip())
+    except OllamaError as e:
+        if "Cancelled" in str(e):
+            raise
+    if len(pts) < 2:
+        pts = [re.sub(r"^(part|section)\s*\d+[:.]\s*", "", s["title"], flags=re.I)
+               for s in outline["sections"][1:-1]][:4]
+        line = ""
+    if len(pts) < 2:
+        return None
+    if not line or len(line.split()) < 5:
+        line = "So, the short version: " + "; ".join(p[0].lower() + p[1:] for p in pts) + "."
+    return clean_slide({"narration": line, "caption": "The short version",
+                        "figures": [{"pose": "present", "expression": "happy"}],
+                        "props": [{"name": "board", "label": "\n".join(pts)}]}, slides[-1].get("section", ""))
 
 
 def opening_question(llm, title, first_lines, log=print, cancel=None):
@@ -590,7 +628,8 @@ Return JSON: {{"slides": [ ... exactly {len(part)} slides in the same order ... 
 def generate_project(llm, topic, minutes=10, audience="curious adults", tone="friendly, clear, a little funny",
                      extra="", log=print, progress=None, cancel=None, source=None, fmt="narrator",
                      speakers=("Narrator",), language="English", factcheck=True, photos=True, lessons="",
-                     review=None, verify_numbers=True, open_question=False, no_filler=True):
+                     review=None, verify_numbers=True, open_question=False, no_filler=True, analogies=True,
+                     recap=True):
     speakers = [x for x in speakers if x] or ["Narrator"]
     speakers = speakers[:{"narrator": 1, "duo": 2, "trio": 3}.get(fmt, 1)]
     if source:
@@ -619,7 +658,7 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
         prev_tail = slides[-1]["narration"][-200:] if slides else ""
         sec_slides = write_section(llm, outline, i, share, tone, prev_tail, log=log, cancel=cancel,
                                    source=source, fmt=fmt, speakers=speakers, language=language, photos=photos,
-                                   lessons=lessons, open_question=open_question and i == 0)
+                                   lessons=lessons, open_question=open_question and i == 0, analogies=analogies)
         if not sec_slides:
             log(f"⚠ Skipped section {i + 1} ({sec['title']}): the AI writer didn't return anything usable. "
                 "The rest of the video is fine; try a bigger model in the Script tab if this keeps happening.")
@@ -645,6 +684,12 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
                                          slides[0].get("section", "")))
             slides[0]["speaker"] = speakers[0]
             log(f"Opening question: {q}")
+    if recap and len(slides) >= 6:
+        rs = recap_slide(llm, outline, slides, log=log, cancel=cancel)
+        if rs:
+            rs["speaker"] = speakers[0]
+            slides.insert(len(slides) - 1, rs)  # just before the closing line
+            log("Added a recap slide")
     if not slides:
         raise OllamaError("The AI writer didn't return any usable slides. Check that Ollama is running and the "
                           "model in the Script tab works (try 'Check my setup'), or pick a bigger model.")

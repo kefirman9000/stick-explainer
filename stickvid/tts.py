@@ -245,19 +245,19 @@ def clean_for_speech(text):
     return re.sub(r"\s+", " ", t).strip()
 
 
-def reading_plan(text, lang, smart=True, pause_k=1.0, speed=1.0, max_chars=300):
+def reading_plan(text, lang, smart=True, pause_k=1.0, speed=1.0, max_chars=300, emphasis=True):
     """[(text, pause seconds after)] — narrator-style text with pauses that follow the punctuation (Shelf Reader's
     rules). smart=False: the old plain sentence split with an even short gap."""
     if smart:
-        return speechtext.plan(text, lang, pause_k=pause_k, speed=speed, max_chars=max_chars)
-    return [(x, 0.1) for x in sentences(clean_for_speech(text), max_chars)]
+        return speechtext.plan(text, lang, pause_k=pause_k, speed=speed, max_chars=max_chars, emphasis=emphasis)
+    return [(x, 0.1, 1.0) for x in sentences(clean_for_speech(text), max_chars)]
 
 
 def _render(plan, gen, out_path, default_rate):
-    """gen(text) -> (float samples, rate). Joins every piece with its pause."""
+    """gen(text, speed factor) -> (float samples, rate). Joins every piece with its pause."""
     parts, rate = [], default_rate
-    for text, gap in plan:
-        a, rate = gen(text)
+    for text, gap, *rest in plan:
+        a, rate = gen(text, rest[0] if rest else 1.0)
         parts.append(np.asarray(a, dtype=np.float32).flatten())
         parts.append(np.zeros(int(rate * max(0.0, gap)), dtype=np.float32))
     if not parts:
@@ -355,9 +355,9 @@ def _onnx_providers(device):
 
 # ---------------------------------------------------------------- engines
 class KokoroTTS:
-    def __init__(self, voice, speed, device="auto", log=print, smart=True, pause_k=1.0):
+    def __init__(self, voice, speed, device="auto", log=print, smart=True, pause_k=1.0, emphasis=True):
         self.voice, self.speed, self.device, self.log = voice, speed, device, log
-        self.smart, self.pause_k = smart, pause_k
+        self.smart, self.pause_k, self.emphasis = smart, pause_k, emphasis
         self.k = None
 
     def _load(self):
@@ -390,15 +390,16 @@ class KokoroTTS:
                 voice = self.k.get_voice_style(a) * (1 - w) + self.k.get_voice_style(b) * w
             except Exception as e:
                 self.log(f"Couldn't blend voices ({e}); using {a}")
-        plan = reading_plan(text, lang[:2], self.smart, self.pause_k, self.speed)
+        plan = reading_plan(text, lang[:2], self.smart, self.pause_k, self.speed, emphasis=self.emphasis)
 
-        def gen(t):
+        def gen(t, k=1.0):
             nonlocal voice
+            sp = float(self.speed) * k
             try:
-                return self.k.create(t, voice=voice, speed=float(self.speed), lang=lang)
+                return self.k.create(t, voice=voice, speed=sp, lang=lang)
             except TypeError:  # an older kokoro-onnx that only takes voice names
                 voice = a
-                return self.k.create(t, voice=a, speed=float(self.speed), lang=lang)
+                return self.k.create(t, voice=a, speed=sp, lang=lang)
         return _render(plan, gen, out_path, 24000)
 
 
@@ -407,9 +408,9 @@ def piper_installed(mid):
 
 
 class PiperTTS:
-    def __init__(self, model_id, speed, log=print, smart=True, pause_k=1.0):
+    def __init__(self, model_id, speed, log=print, smart=True, pause_k=1.0, emphasis=True):
         self.mid, self.speed, self.log = model_id, speed, log
-        self.smart, self.pause_k = smart, pause_k
+        self.smart, self.pause_k, self.emphasis = smart, pause_k, emphasis
         self.tts = None
 
     def _load(self):
@@ -443,10 +444,11 @@ class PiperTTS:
     def synth(self, text, out_path):
         if self.tts is None:
             self._load()
-        plan = reading_plan(text, voice_lang("piper:" + self.mid), self.smart, self.pause_k, self.speed)
+        plan = reading_plan(text, voice_lang("piper:" + self.mid), self.smart, self.pause_k, self.speed,
+                            emphasis=self.emphasis)
 
-        def gen(t):
-            a = self.tts.generate(t, sid=0, speed=float(self.speed))
+        def gen(t, k=1.0):
+            a = self.tts.generate(t, sid=0, speed=float(self.speed) * k)
             return a.samples, a.sample_rate
         return _render(plan, gen, out_path, 22050)
 
@@ -520,8 +522,8 @@ class CloudTTS:
 class ChatterboxTTS:
     """Clone any voice from a short, clean sample (10-20 s WAV/MP3)."""
 
-    def __init__(self, sample, style_key, device="auto", log=print, smart=True, lang="en"):
-        self.sample, self.log, self.smart, self.lang = sample, log, smart, lang
+    def __init__(self, sample, style_key, device="auto", log=print, smart=True, lang="en", emphasis=True):
+        self.sample, self.log, self.smart, self.lang, self.emphasis = sample, log, smart, lang, emphasis
         self.pause_k = style(style_key)["pause"]
         stab, sty = style(style_key)["el"]
         self.exaggeration = 0.35 + sty * 0.6
@@ -542,8 +544,8 @@ class ChatterboxTTS:
         kw = dict(exaggeration=self.exaggeration, cfg_weight=self.cfg)
         if self.sample and os.path.isfile(self.sample):
             kw["audio_prompt_path"] = self.sample
-        plan = reading_plan(text, self.lang, self.smart, self.pause_k, 1.0, 280)
-        return _render(plan, lambda t: (self.model.generate(t, **kw).squeeze().detach().cpu().numpy(), self.model.sr),
+        plan = reading_plan(text, self.lang, self.smart, self.pause_k, 1.0, 280, emphasis=self.emphasis)
+        return _render(plan, lambda t, k=1.0: (self.model.generate(t, **kw).squeeze().detach().cpu().numpy(), self.model.sr),
                        out_path, self.model.sr)
 
 
@@ -561,16 +563,17 @@ def make_tts(settings, log=print):
     st = settings.get("voice_style", "natural")
     speed = float(settings.get("tts_speed", 1.0)) * style(st)["speed"]
     smart, pk = settings.get("smart_reading", True), style(st)["pause"]
+    emph = settings.get("emphasis", True)
     kind, _, rest = vid.partition(":")
     if kind == "kokoro":
-        return KokoroTTS(rest or "af_heart", speed, settings.get("device", "auto"), log, smart, pk)
+        return KokoroTTS(rest or "af_heart", speed, settings.get("device", "auto"), log, smart, pk, emph)
     if kind == "piper":
-        return PiperTTS(rest, speed, log, smart, pk)
+        return PiperTTS(rest, speed, log, smart, pk, emph)
     if kind in CLOUD:
         return CloudTTS(kind, rest, speed, st, settings, log)
     if kind == "clone":
         return ChatterboxTTS(rest or settings.get("clone_sample", ""), st, settings.get("device", "auto"), log,
-                             smart, voice_lang(vid, settings))
+                             smart, voice_lang(vid, settings), emph)
     return SilentTTS(speed)
 
 

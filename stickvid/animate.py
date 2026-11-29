@@ -102,13 +102,16 @@ def camera_target(slide):
 
 
 def growable(slide):
-    """Reveal ids of props that build themselves (charts and diagrams)."""
+    """{reveal id: seconds} for props that build themselves (charts and diagrams). Kinetic text takes as long as
+    saying its words."""
     from .diagrams import resolve
-    out = set()
+    out = {}
     for i, p in enumerate([p for p in (slide.get("props") or []) if isinstance(p, dict)][:4]):
         name = (p.get("name") or "").lower()
-        if name == "chart" or resolve(name):
-            out.add(("prop", i))
+        if resolve(name) == "kinetic":
+            out[("prop", i)] = max(1.0, len(str(p.get("label") or "").split()) / 2.6)
+        elif name == "chart" or resolve(name):
+            out[("prop", i)] = GROW_SECS
     return out
 
 
@@ -150,10 +153,13 @@ def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK, reveals=(), gro
     for gi, (t0, rid) in enumerate(reveals):
         if rid not in grow:
             continue
-        for i in range(int(t0 / tick), min(n, int((t0 + GROW_SECS) / tick) + 1)):
-            step = int((i * tick - t0) / GROW_SECS * GROW_STEPS)
-            if 0 <= step < GROW_STEPS:
-                growing[i] = (gi, step + 1)  # never draw step 0 (empty) — the panel appears already moving
+        secs = grow[rid] if isinstance(grow, dict) else GROW_SECS
+        steps = GROW_STEPS if secs <= GROW_SECS else min(48, int(secs / tick))
+        for i in range(int(t0 / tick), min(n, int((t0 + secs) / tick) + 1)):
+            step = int((i * tick - t0) / secs * steps)
+            if 0 <= step < steps:
+                # never draw step 0 (empty) — the panel appears already moving
+                growing[i] = (gi, round((step + 1) / steps * GROW_STEPS, 3) if steps != GROW_STEPS else step + 1)
     camstep = [0] * n
     t_cam = next((t0 for t0, rid in reveals if rid == cam), None) if cam is not None else None
     if t_cam is not None:

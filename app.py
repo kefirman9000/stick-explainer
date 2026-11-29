@@ -516,7 +516,9 @@ class App(tk.Tk):
                                            else "", review=self._review_outline if opts.get("review") else None,
                                            verify_numbers=settings.get("verify_numbers", True),
                                            open_question=settings.get("open_question", False),
-                                           no_filler=settings.get("no_filler", True))
+                                           no_filler=settings.get("no_filler", True),
+                                           analogies=settings.get("analogies", True),
+                                           recap=settings.get("recap", True))
         folder = os.path.join(PROJECTS_DIR, slugify(proj["title"]))
         self.q.put(("call", lambda: self.set_project(proj, folder)))
         if opts.get("check_slides"):
@@ -860,6 +862,14 @@ class App(tk.Tk):
                         variable=self.review_on).grid(row=4, column=1, columnspan=3, sticky="w", padx=6)
         ttk.Label(o, text="Each host gets their own voice in the Voice tab.", foreground=theme.MUTED).grid(
             row=4, column=4, columnspan=2, sticky="w", padx=6)
+        wr = ttk.Frame(o)
+        wr.grid(row=5, column=1, columnspan=5, sticky="w", padx=6, pady=(2, 0))
+        self.analog_on = tk.BooleanVar(value=self.s.get("analogies", True))
+        self.recap_on = tk.BooleanVar(value=self.s.get("recap", True))
+        ttk.Checkbutton(wr, text="One everyday analogy per section (drawn on screen)", variable=self.analog_on).pack(
+            side="left")
+        ttk.Checkbutton(wr, text="Recap slide near the end (the 3-4 things to remember)", variable=self.recap_on).pack(
+            side="left", padx=(16, 0))
 
         mf = ttk.Frame(f)
         mf.pack(fill="x", pady=(8, 0))
@@ -1060,7 +1070,9 @@ class App(tk.Tk):
                                                    review=self._review_outline if review else None,
                                                    verify_numbers=self.s.get("verify_numbers", True),
                                                    open_question=self.s.get("open_question", False),
-                                                   no_filler=self.s.get("no_filler", True))
+                                                   no_filler=self.s.get("no_filler", True),
+                                                   analogies=self.s.get("analogies", True),
+                                                   recap=self.s.get("recap", True))
 
         def done(proj):
             if not proj:
@@ -1364,6 +1376,9 @@ class App(tk.Tk):
         self.smart_var = tk.BooleanVar(value=self.s.get("smart_reading", True))
         ttk.Checkbutton(rd, text="Read like a narrator: says numbers, dates, money and abbreviations naturally, "
                                  "and pauses at ; : — … ( )", variable=self.smart_var).pack(side="left")
+        self.emph_var = tk.BooleanVar(value=self.s.get("emphasis", True))
+        ttk.Checkbutton(rd, text="Emphasis (a beat before “But…”, key numbers a little slower)",
+                        variable=self.emph_var).pack(side="left", padx=(12, 0))
         ttk.Button(rd, text="Show what it'll say", style="Small.TButton", command=self.show_reading).pack(
             side="left", padx=8)
 
@@ -1522,17 +1537,19 @@ class App(tk.Tk):
         lang = tts.voice_lang(self.s.get("voice", ""), self.s)
         text = tts.apply_pronunciations(text, self.s.get("pronunciations") or {})
         plan = tts.reading_plan(text, lang, self.s.get("smart_reading", True),
-                                tts.style(self.s.get("voice_style"))["pause"], float(self.s.get("tts_speed", 1.0)))
+                                tts.style(self.s.get("voice_style"))["pause"], float(self.s.get("tts_speed", 1.0)),
+                                emphasis=self.s.get("emphasis", True))
         win = tk.Toplevel(self)
         win.title("What the voice will say")
         win.geometry(self._scaled(760, 460))
-        ttk.Label(win, text="Each line is spoken separately; the number is the pause after it.",
+        ttk.Label(win, text="Each line is spoken separately; the number is the pause after it. Key numbers and "
+                            "exclamations are read a little slower.",
                   style="Sub.TLabel").pack(anchor="w", padx=12, pady=(12, 4))
         box = tk.Text(win, wrap="word", font=(theme.FAMILY, 11))
         box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
-        for t, gap in plan:
+        for t, gap, *rest in plan:
             box.insert("end", f"{gap:4.2f}s   ", "gap")
-            box.insert("end", t + "\n")
+            box.insert("end", t + ("   (a little slower)" if rest and rest[0] < 1 else "") + "\n")
         box.tag_configure("gap", foreground=theme.MUTED, font=(theme.MONO, 10))
         box.configure(state="disabled")
         if not self.s.get("smart_reading", True):
@@ -1632,6 +1649,9 @@ class App(tk.Tk):
                         variable=self.autov_on).pack(anchor="w")
         self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", True))
         self.icons_on = tk.BooleanVar(value=self.s.get("icons", True))
+        self.kin_on = tk.BooleanVar(value=self.s.get("kinetic", True))
+        ttk.Checkbutton(sm, text="Moving text — big punchline words appear as they're spoken", variable=self.kin_on
+                        ).pack(anchor="w")
         ttk.Checkbutton(sm, text="Camera moves — a gentle push toward the graphic when it appears", variable=self.cam_on
                         ).pack(anchor="w")
         ttk.Checkbutton(sm, text="Icon library — 2,000+ icons for things the built-in drawings don't cover "
@@ -2389,11 +2409,7 @@ class App(tk.Tk):
             s["tts_speed"] = round(float(self.speed_var.get()), 2)
             s["pause_after"] = float(self.pause_var.get())
             s["smart_reading"] = bool(self.smart_var.get())
-        if hasattr(self, "easy_voice"):
-            s["easy_voice"] = self.easy_voice.get()
-        if hasattr(self, "vn_on"):
-            s.update(verify_numbers=self.vn_on.get(), animate_charts=self.ac_on.get(), check_slides=self.cs_on.get(),
-                     open_question=self.oq_on.get(), no_filler=self.nf_on.get())
+            s["emphasis"] = bool(self.emph_var.get())
             s["voice_filter"] = self.voice_filter.get()
             s["device"] = self.device_var.get()
             s["clone_sample"] = self.clone_var.get()
@@ -2401,13 +2417,20 @@ class App(tk.Tk):
             for pid, vars_ in self.key_vars.items():
                 for k, var in vars_.items():
                     s["cloud"].setdefault(pid, {})[k] = var.get().strip()
+        if hasattr(self, "easy_voice"):
+            s["easy_voice"] = self.easy_voice.get()
+        if hasattr(self, "vn_on"):
+            s.update(verify_numbers=self.vn_on.get(), animate_charts=self.ac_on.get(), check_slides=self.cs_on.get(),
+                     open_question=self.oq_on.get(), no_filler=self.nf_on.get())
+        if hasattr(self, "analog_on"):
+            s.update(analogies=self.analog_on.get(), recap=self.recap_on.get())
         if hasattr(self, "theme_var"):
             s.update(theme=self.theme_var.get(), font=self.font_var.get(), accent=self.accent_var.get().strip(),
                      show_captions=self.cap_on.get(), show_section=self.sec_on.get(),
                      ground_line=self.ground_on.get(), wobble=round(float(self.wobble_var.get()), 2),
                      section_colors=self.seccol_on.get(), backdrop=self.backdrop_on.get(),
                      balanced=self.bal_on.get(), combine_qa=self.qa_on.get(), auto_visuals=self.autov_on.get(),
-                     camera_moves=self.cam_on.get(), icons=self.icons_on.get(),
+                     camera_moves=self.cam_on.get(), icons=self.icons_on.get(), kinetic=self.kin_on.get(),
                      texture=self.texture_on.get(),
                      image_mode=self.img_mode.get(), comfy_url=self.comfy_url.get().strip(),
                      comfy_workflow=self.comfy_wf.get().strip(), fade=float(self.fade_var.get()),

@@ -355,13 +355,31 @@ def chunks(text, max_len=300):
     return [c for c in out if has_words(c)]
 
 
-def plan(text, lang="en", pause_k=1.0, speed=1.0, max_chars=300):
-    """[(text to speak, pause seconds after it)] for a whole narration. The last pause is short — the video adds
-    its own beat between slides."""
+TURN = re.compile(r"^[\"“(]?(?:but|however|yet|and yet|still|instead|meanwhile|surprisingly|in fact|it turns out|"
+                  r"the (?:answer|truth|catch|twist|problem|result|reason|secret) (?:is|was)|"
+                  r"here'?s (?:the (?:thing|catch|twist|problem|kicker|trick)|why|what)|so why|now,|then,|finally)\b",
+                  re.I)
+KEY_NUMBER = re.compile(r"\d|\b(?:percent|hundred|thousand|million|billion|trillion|times|twice|half|"
+                        r"twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\b", re.I)
+
+
+def plan(text, lang="en", pause_k=1.0, speed=1.0, max_chars=300, emphasis=True):
+    """[(text to speak, pause seconds after it, speed factor)] for a whole narration. The last pause is short —
+    the video adds its own beat between slides.
+    emphasis: a beat before a turn ("But…", "Here's the thing…", "It turns out…"), key numbers and exclamations
+    read a little slower so they land."""
     out = []
+    sp = max(0.5, float(speed))
     for s in sentences(normalize(text, lang), max_chars):
         for t, ms in pieces(s):
-            out.append((t, vary(ms) * pause_k / max(0.5, float(speed)) / 1000.0))
+            k = 1.0
+            if emphasis:
+                if out and TURN.search(t):
+                    prev = out[-1]
+                    out[-1] = (prev[0], prev[1] + 0.28 * pause_k / sp, prev[2])
+                if KEY_NUMBER.search(t) or t.rstrip('"”’)').endswith("!"):
+                    k = 0.92
+            out.append((t, vary(ms) * pause_k / sp / 1000.0, k))
     if out:
-        out[-1] = (out[-1][0], 0.05)
+        out[-1] = (out[-1][0], 0.05, out[-1][2])
     return out

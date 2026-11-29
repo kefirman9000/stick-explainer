@@ -569,6 +569,8 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
             continue
         from . import diagrams
         grow = (anim.get("grow") or {}).get(("prop", pi), 1.0)
+        if name == "kinetic" and not style.get("kinetic", True):
+            grow = 1.0  # moving text switched off: the whole line at once
         if diagrams.resolve(name):
             diagrams.draw(pen, d, x, 590 * S, p, family, theme, S, W, wide=panel_wide, t=grow)
             continue

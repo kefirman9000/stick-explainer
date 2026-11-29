@@ -18,7 +18,7 @@ import re
 from .charts import _Ctx, mix, palette
 
 DIAGRAMS = ("steps", "cycle", "venn", "pictogram", "gauge", "quote", "compare", "pros_cons", "pyramid",
-            "definition", "map", "scale")
+            "definition", "map", "scale", "kinetic")
 ALIASES = {"process": "steps", "flow": "steps", "flowchart": "steps", "timeline_steps": "steps", "loop": "cycle",
            "circle": "cycle", "overlap": "venn", "icons": "pictogram", "ratio": "pictogram",
            "meter": "gauge", "dial": "gauge", "speedometer": "gauge", "progress": "gauge", "quotation": "quote",
@@ -26,7 +26,8 @@ ALIASES = {"process": "steps", "flow": "steps", "flowchart": "steps", "timeline_
            "hierarchy": "pyramid", "levels": "pyramid", "define": "definition", "dictionary": "definition",
            "term": "definition", "world_map": "map", "country_map": "map", "location_map": "map",
            "size_comparison": "scale", "size": "scale", "to_scale": "scale", "how_big": "scale",
-           "scale_comparison": "scale", "height_comparison": "scale"}
+           "scale_comparison": "scale", "height_comparison": "scale", "kinetic_text": "kinetic",
+           "big_line": "kinetic", "punchline": "kinetic", "big_words": "kinetic", "kinetic_typography": "kinetic"}
 
 
 def resolve(name):
@@ -61,6 +62,9 @@ def sanitize(p):
         return map_sanitize(p)
     if kind == "scale":
         return scale_sanitize(p)
+    if kind == "kinetic":
+        t = re.sub(r"\s+", " ", str(p.get("label") or p.get("text") or "")).strip().strip('"“”')
+        return {"name": "kinetic", "label": t[:120]} if len(t.split()) >= 2 else None
     q = {"name": "compare" if kind == "pros_cons" else kind}
     if kind in ("steps", "cycle", "pyramid"):
         its = items_of(p, limit=6 if kind != "pyramid" else 5)
@@ -133,9 +137,9 @@ def draw(pen, d, x, cy, p, family, theme, S, W, wide=False, t=1.0):
     box = (x0, cy - bh / 2, x0 + bw, cy + bh / 2)
     fn = {"steps": _steps, "cycle": _cycle, "venn": _venn, "pictogram": _pictogram, "gauge": _gauge,
           "quote": _quote, "compare": _compare, "pros_cons": _compare, "pyramid": _pyramid,
-          "definition": _definition, "scale": _scale}[kind]
+          "definition": _definition, "scale": _scale, "kinetic": _kinetic}[kind]
     from .charts import ease
-    fn(c, box, p, ease(t))
+    fn(c, box, p, max(0.0, min(1.0, t)) if kind == "kinetic" else ease(t))  # words keep pace with speech
     return kind
 
 
@@ -499,3 +503,48 @@ def _scale(c, box, p, e=1.0):
         f2, lab = c.fit(it["label"], slot - 20 * S, 30, 18, bold=True)
         c.d.text((cx, floor + 26 * S), lab, font=f2, fill=c.ink, anchor="mm")
         c.d.text((cx, floor + 56 * S), fmt(it["value"], unit), font=fv, fill=c.sub, anchor="mm")
+
+
+# ---------------------------------------------------------------- kinetic text
+def _kinetic(c, box, p, e=1.0):
+    """The line in big words that appear as they're spoken; the newest word in the accent colour."""
+    S = c.S
+    x0, y0, x1, y1 = box
+    words = str(p.get("label") or "").split()
+    if not words:
+        return
+    maxw = x1 - x0 - 40 * S
+    size = 150
+    while True:
+        f = c.font(size, True)
+        lines, cur = [], []
+        for w in words:
+            if cur and c.d.textlength(" ".join(cur + [w]), font=f) > maxw:
+                lines.append(cur)
+                cur = [w]
+            else:
+                cur.append(w)
+        lines.append(cur)
+        if len(lines) <= 3 or size <= 50:
+            break
+        size *= 0.9
+    lh = size * S * 1.2
+    shown = len(words) if e >= 0.999 else max(1, math.ceil(len(words) * e - 1e-9))
+    acc = c.theme["accent"]
+    k = 0
+    top = (y0 + y1) / 2 - lh * (len(lines) - 1) / 2
+    sp = c.d.textlength(" ", font=f)
+    for li, line in enumerate(lines):
+        lw = c.d.textlength(" ".join(line), font=f)
+        x = (x0 + x1) / 2 - lw / 2
+        for w in line:
+            ww = c.d.textlength(w, font=f)
+            if k < shown:
+                newest = k == shown - 1 and (e < 0.999 or k == len(words) - 1)
+                if newest:  # a highlighter swipe behind the word being said
+                    c.d.rounded_rectangle([x - 8 * S, top + li * lh - size * S * 0.42, x + ww + 8 * S,
+                                           top + li * lh + size * S * 0.5], radius=12 * S,
+                                          fill=mix(c.theme["bg"], acc, 0.22))
+                c.d.text((x, top + li * lh), w, font=f, fill=acc if newest else c.ink, anchor="lm")
+            x += ww + sp
+            k += 1
