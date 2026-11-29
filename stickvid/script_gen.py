@@ -422,8 +422,8 @@ Return JSON: {{"title": "catchy YouTube title", "description": "2-3 sentence You
 "title_options": ["3 different strong titles"], "thumbnail_text": "2-4 punchy words for the thumbnail",
 "thumbnail_options": ["3 different 2-4 word thumbnail texts"], "tags": ["8-15 YouTube tags"],
 "sections": [{{"title": "...", "summary": "what this section covers", "key_points": ["...", "..."]{', "source_sections": [0, 2]' if source else ''}}}]}}
-Use exactly {n_sections} sections. The first section is a hook/intro that makes viewers want to keep watching.
-The last section is a recap and outro. Points must be factual and specific; no filler."""
+Use exactly {n_sections} sections. The first section is a hook/intro that sparks real curiosity about the subject.
+The last section is a short recap with a closing thought. Points must be factual and specific; no filler."""
     data = llm.chat_json(system, user, log=log, cancel=cancel)
     secs = [s for s in data.get("sections", []) if isinstance(s, dict) and s.get("title")]
     if not secs:
@@ -440,7 +440,7 @@ The last section is a recap and outro. Points must be factual and specific; no f
 
 
 def write_section(llm, outline, idx, words, tone, prev_tail, log=print, cancel=None, source=None,
-                  fmt="narrator", speakers=("Narrator",), language="", photos=True, lessons=""):
+                  fmt="narrator", speakers=("Narrator",), language="", photos=True, lessons="", open_question=False):
     sec = outline["sections"][idx]
     src_block = ""
     if source:
@@ -460,8 +460,9 @@ Write section {idx + 1}: "{sec['title']}" — {sec.get('summary', '')}
 Key points to cover: {json.dumps(sec.get('key_points', []))}
 Tone: {tone}
 Target: about {words} words of narration split into about {n_slides} slides.
-{('The previous slide ended with: "' + prev_tail + '". Continue smoothly, do not repeat it or re-introduce the video.') if prev_tail else 'This is the very start of the video: open with a strong hook.'}
-{'This is the last section: wrap up and end with a short sign-off.' if idx == len(outline['sections']) - 1 else 'Do not wrap up the whole video yet.'}
+{('The previous slide ended with: "' + prev_tail + '". Continue smoothly, do not repeat it or re-introduce the video.') if prev_tail else (OPEN_QUESTION_RULE if open_question else 'This is the very start of the video: open with a strong hook — a surprising fact or a vivid moment, not an announcement of what the video is about.')}
+{'This is the last section: wrap up with a short closing thought. No "thanks for watching", no asking to like or subscribe.' if idx == len(outline['sections']) - 1 else 'Do not wrap up the whole video yet.'}
+{FILLER_RULE}
 {src_block}{lang_rule(language)}{('Lessons from this channel (follow them): ' + lessons) if lessons else ''}
 {format_rules(fmt, list(speakers))}
 
@@ -528,6 +529,30 @@ def narration_only_section(llm, outline, idx, words, prev_tail, log=print, cance
     return [sl for sl in slides if sl]
 
 
+from .filler import PROMPT_RULE as FILLER_RULE, strip_filler  # noqa: E402
+
+OPEN_QUESTION_RULE = ("This is the very start of the video. The FIRST slide is just one intriguing question about the "
+                      "subject that the video will answer (one sentence ending with '?', e.g. \"Why does ice float "
+                      "when almost every other solid sinks?\"). Its caption is that same question, and the figure "
+                      "uses the 'think' pose. The next slides start answering it.")
+
+
+def opening_question(llm, title, first_lines, log=print, cancel=None):
+    """One curious question to open a video, or '' if the model can't give one."""
+    try:
+        data = llm.chat_json("You write openings for educational explainer videos. Reply with JSON only.",
+                             f"Video: {title}\nIt starts: {first_lines[:400]}\nWrite ONE intriguing question about the "
+                             "subject that this video answers, to be the very first line. Under 20 words, ending with "
+                             "'?'. Not 'Have you ever wondered…'.\nReturn JSON: {\"question\": \"...\"}",
+                             log=log, cancel=cancel)
+    except OllamaError as e:
+        if "Cancelled" in str(e):
+            raise
+        return ""
+    q = str((data or {}).get("question", "") if isinstance(data, dict) else "").strip().strip('"“”')
+    return q if q.endswith("?") and 3 <= len(q.split()) <= 30 else ""
+
+
 def scenes_for_narrations(llm, narrations, title, log=print, cancel=None, batch=8):
     """Give stick-figure scenes to narration chunks the user wrote."""
     rules = scene_rules("same", "same", True)
@@ -565,7 +590,7 @@ Return JSON: {{"slides": [ ... exactly {len(part)} slides in the same order ... 
 def generate_project(llm, topic, minutes=10, audience="curious adults", tone="friendly, clear, a little funny",
                      extra="", log=print, progress=None, cancel=None, source=None, fmt="narrator",
                      speakers=("Narrator",), language="English", factcheck=True, photos=True, lessons="",
-                     review=None, verify_numbers=True):
+                     review=None, verify_numbers=True, open_question=False, no_filler=True):
     speakers = [x for x in speakers if x] or ["Narrator"]
     speakers = speakers[:{"narrator": 1, "duo": 2, "trio": 3}.get(fmt, 1)]
     if source:
@@ -594,7 +619,7 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
         prev_tail = slides[-1]["narration"][-200:] if slides else ""
         sec_slides = write_section(llm, outline, i, share, tone, prev_tail, log=log, cancel=cancel,
                                    source=source, fmt=fmt, speakers=speakers, language=language, photos=photos,
-                                   lessons=lessons)
+                                   lessons=lessons, open_question=open_question and i == 0)
         if not sec_slides:
             log(f"⚠ Skipped section {i + 1} ({sec['title']}): the AI writer didn't return anything usable. "
                 "The rest of the video is fine; try a bigger model in the Script tab if this keeps happening.")
@@ -604,6 +629,22 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
         slides.extend(sec_slides)
         if progress:
             progress((i + 1) / n * (0.85 if factcheck else 1.0))
+    if no_filler:
+        before = len(slides)
+        for sl in slides:
+            sl["narration"] = strip_filler(sl["narration"])
+        slides = [sl for sl in slides if sl["narration"].strip()]
+        if before != len(slides):
+            log(f"Removed {before - len(slides)} filler-only slide(s) (\"stay tuned\" and the like)")
+    if open_question and slides and not slides[0]["narration"].rstrip().rstrip('"”’').endswith("?"):
+        q = opening_question(llm, outline["title"], slides[0]["narration"], log=log, cancel=cancel)
+        if q:
+            slides.insert(0, clean_slide({"narration": q, "caption": q if len(q) <= 70 else outline["title"],
+                                          "figures": [{"pose": "think", "expression": "thinking",
+                                                       "think": "?"}], "props": [{"name": "question"}]},
+                                         slides[0].get("section", "")))
+            slides[0]["speaker"] = speakers[0]
+            log(f"Opening question: {q}")
     if not slides:
         raise OllamaError("The AI writer didn't return any usable slides. Check that Ollama is running and the "
                           "model in the Script tab works (try 'Check my setup'), or pick a bigger model.")
@@ -846,4 +887,4 @@ def project_from_text(llm, text, title="My video", log=print, cancel=None, use_l
     for i, sl in enumerate(slides):
         sl["speaker"] = dialogue[i][0] if dialogue else speakers[0]
     return {"title": title, "topic": title, "description": "", "format": "narrator" if not dialogue else "cast",
-            "speakers": speakers, "slides": slides}
+            "speakers": speakers, "slides": slides, "own_script": True}

@@ -391,8 +391,11 @@ class App(tk.Tk):
         ttk.Checkbutton(o3, text="Check the outline first", variable=self.review_on).pack(side="left",
                                                                                            padx=(16, 0))
         self.vn_on = tk.BooleanVar(value=self.s.get("verify_numbers", True))
-        ttk.Checkbutton(o3, text="Charts only use numbers the script says", variable=self.vn_on).pack(
-            side="left", padx=(16, 0))
+        ttk.Checkbutton(o3, text="Honest charts", variable=self.vn_on).pack(side="left", padx=(16, 0))
+        self.oq_on = tk.BooleanVar(value=self.s.get("open_question", False))
+        ttk.Checkbutton(o3, text="Start with a question", variable=self.oq_on).pack(side="left", padx=(16, 0))
+        self.nf_on = tk.BooleanVar(value=self.s.get("no_filler", True))
+        ttk.Checkbutton(o3, text="No “stay tuned” filler", variable=self.nf_on).pack(side="left", padx=(16, 0))
         o4 = ttk.Frame(f)
         o4.pack(fill="x", pady=(2, 6))
         ttk.Label(o4, text="Video", font=big, width=7).pack(side="left")
@@ -511,7 +514,9 @@ class App(tk.Tk):
                                            photos=settings.get("real_pictures", True),
                                            lessons=settings.get("channel_lessons", "") if settings.get("use_lessons")
                                            else "", review=self._review_outline if opts.get("review") else None,
-                                           verify_numbers=settings.get("verify_numbers", True))
+                                           verify_numbers=settings.get("verify_numbers", True),
+                                           open_question=settings.get("open_question", False),
+                                           no_filler=settings.get("no_filler", True))
         folder = os.path.join(PROJECTS_DIR, slugify(proj["title"]))
         self.q.put(("call", lambda: self.set_project(proj, folder)))
         if opts.get("check_slides"):
@@ -1053,7 +1058,9 @@ class App(tk.Tk):
                                                    lessons=self.s.get("channel_lessons", "")
                                                    if self.s.get("use_lessons") else "",
                                                    review=self._review_outline if review else None,
-                                                   verify_numbers=self.s.get("verify_numbers", True))
+                                                   verify_numbers=self.s.get("verify_numbers", True),
+                                                   open_question=self.s.get("open_question", False),
+                                                   no_filler=self.s.get("no_filler", True))
 
         def done(proj):
             if not proj:
@@ -2385,7 +2392,8 @@ class App(tk.Tk):
         if hasattr(self, "easy_voice"):
             s["easy_voice"] = self.easy_voice.get()
         if hasattr(self, "vn_on"):
-            s.update(verify_numbers=self.vn_on.get(), animate_charts=self.ac_on.get(), check_slides=self.cs_on.get())
+            s.update(verify_numbers=self.vn_on.get(), animate_charts=self.ac_on.get(), check_slides=self.cs_on.get(),
+                     open_question=self.oq_on.get(), no_filler=self.nf_on.get())
             s["voice_filter"] = self.voice_filter.get()
             s["device"] = self.device_var.get()
             s["clone_sample"] = self.clone_var.get()

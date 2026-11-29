@@ -133,6 +133,18 @@ def auto_visual(sl):
 
 def prepare(slides, settings):
     out = [copy.deepcopy(s) for s in slides]
+    if settings.get("no_filler", True) and not settings.get("_own_script"):
+        from .filler import strip_filler
+        kept = []
+        for sl in out:
+            if sl.get("_endscreen"):
+                kept.append(sl)
+                continue
+            clean = strip_filler(sl.get("narration") or "")
+            if clean:  # a slide that was nothing but filler ("Stay tuned!") is dropped
+                sl["narration"] = clean
+                kept.append(sl)
+        out = kept or out
     if settings.get("auto_visuals", True):
         from .charts import clean_data
         for sl in out:

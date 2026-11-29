@@ -27,6 +27,7 @@ DEFAULTS = {
     "section_colors": True, "backdrop": True, "texture": True,   # livelier slides
     "balanced": True, "combine_qa": True, "auto_visuals": True,  # smarter layout
     "camera_moves": True, "icons": True,                         # push in toward graphics; Lucide icons
+    "open_question": False, "no_filler": True,                   # start with a question; drop "stay tuned" lines
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
     "music_path": "", "music_volume": 0.10, "burn_subtitles": False,
     "comfy_url": "http://127.0.0.1:8188", "comfy_workflow": "",
@@ -266,7 +267,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     slides = [dict(sl, props=[dict(p) for p in sl.get("props") or [] if isinstance(p, dict)]) for sl in slides]
     from .layout import prepare
     n_before = len(slides)
-    slides = prepare(slides, s)
+    slides = prepare(slides, dict(s, _own_script=bool(project.get("own_script"))))
     if len(slides) < n_before:
         log(f"Combined {n_before - len(slides)} question-and-answer pair(s) into single slides")
     n = len(slides)
