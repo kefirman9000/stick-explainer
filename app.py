@@ -1403,7 +1403,16 @@ class App(tk.Tk):
                                                                                  padx=6)
         ttk.Checkbutton(a, text="Show caption headline", variable=self.cap_on).grid(row=4, column=1, sticky="w")
         ttk.Checkbutton(a, text="Show section name", variable=self.sec_on).grid(row=5, column=1, sticky="w")
-        ttk.Checkbutton(a, text="Ground line", variable=self.ground_on).grid(row=6, column=1, sticky="w")
+        ttk.Checkbutton(a, text="Floor under the figures", variable=self.ground_on).grid(row=6, column=1, sticky="w")
+        self.seccol_on = tk.BooleanVar(value=self.s.get("section_colors", True))
+        self.backdrop_on = tk.BooleanVar(value=self.s.get("backdrop", True))
+        self.texture_on = tk.BooleanVar(value=self.s.get("texture", True))
+        ttk.Checkbutton(a, text="New colour for each section (when accent is blank)", variable=self.seccol_on).grid(
+            row=4, column=2, sticky="w", padx=(30, 0))
+        ttk.Checkbutton(a, text="Soft lit background", variable=self.backdrop_on).grid(row=5, column=2, sticky="w",
+                                                                                     padx=(30, 0))
+        ttk.Checkbutton(a, text="Dotted paper texture", variable=self.texture_on).grid(row=6, column=2, sticky="w",
+                                                                                     padx=(30, 0))
         ttk.Button(a, text="Preview current slide", command=lambda: (self.nb.select(self.tab_slides), self.preview_slide())
                    ).grid(row=7, column=1, sticky="w", pady=6)
 
@@ -2064,6 +2073,8 @@ class App(tk.Tk):
             s.update(theme=self.theme_var.get(), font=self.font_var.get(), accent=self.accent_var.get().strip(),
                      show_captions=self.cap_on.get(), show_section=self.sec_on.get(),
                      ground_line=self.ground_on.get(), wobble=round(float(self.wobble_var.get()), 2),
+                     section_colors=self.seccol_on.get(), backdrop=self.backdrop_on.get(),
+                     texture=self.texture_on.get(),
                      image_mode=self.img_mode.get(), comfy_url=self.comfy_url.get().strip(),
                      comfy_workflow=self.comfy_wf.get().strip(), fade=float(self.fade_var.get()),
                      slow_zoom=self.zoom_on.get(), animate=self.anim_on.get(), comfy_dir=self.comfy_dir.get().strip(),

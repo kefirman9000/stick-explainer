@@ -4,6 +4,9 @@ import json
 import math
 import os
 import re
+from functools import lru_cache
+
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from .fonts import get_font
@@ -23,7 +26,54 @@ THEMES = {
                        sub="#b9c4bc"),
     "Night": dict(bg="#15171c", ink="#f5f5f5", accent="#ff7a59", accent_light="#3a2b28", ground="#2e3138",
                   sub="#a0a4ad"),
+    "Sunny": dict(bg="#fff4dc", ink="#2b2118", accent="#e76f51", accent_light="#ffdcbc", ground="#ecd6a8",
+                  sub="#8a7560"),
+    "Pastel": dict(bg="#f4f1ff", ink="#262335", accent="#7b61ff", accent_light="#e2dbff", ground="#dcd5f3",
+                   sub="#76708f"),
+    "Mint": dict(bg="#effaf5", ink="#16302a", accent="#14a37f", accent_light="#c9f0e1", ground="#cfe6dc",
+                 sub="#5f7f76"),
+    "Blueprint": dict(bg="#1d3b6a", ink="#f1f6ff", accent="#ffd166", accent_light="#2c4f86", ground="#3a5a8c",
+                      sub="#a9bddc"),
 }
+# accents that rotate by section so a long video doesn't stay one colour
+SECTION_ACCENTS = ["#e4572e", "#4361ee", "#2a9d8f", "#f08c00", "#9b5de5", "#ef476f", "#118ab2", "#43aa8b"]
+SECTION_ACCENTS_DARK = ["#ffd166", "#ff7a59", "#06d6a0", "#8ecae6", "#f78fb3", "#c3a6ff"]
+
+
+def _is_dark(hexc):
+    h = hexc.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return (0.299 * r + 0.587 * g + 0.114 * b) < 140
+
+
+@lru_cache(maxsize=24)
+def _backdrop(bg, ground, W, H, ground_y, ground_on, texture):
+    """Soft lit page: lighter in the middle, gently darker at the edges, a faint dot grid and a soft floor."""
+    dark = _is_dark(bg)
+    w, h = 384, 216
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    dist = np.sqrt(((xx - w * 0.5) / (w * 0.62)) ** 2 + ((yy - h * 0.42) / (h * 0.7)) ** 2)
+    t = np.clip(dist, 0, 1.4) / 1.4  # 0 centre .. 1 corners
+    c = np.array([int(bg.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4)], np.float32)
+    light = c + (255 - c) * (0.35 if not dark else 0.10)
+    edge = c * (0.90 if not dark else 0.75)
+    arr = light[None, None, :] * (1 - t[..., None]) + edge[None, None, :] * t[..., None]
+    arr = np.where(t[..., None] < 0.5, light + (c - light) * (t[..., None] / 0.5), c + (edge - c) * ((t[..., None] - 0.5) / 0.5))
+    img = Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), "RGB").resize((W, H), Image.BICUBIC)
+    d = ImageDraw.Draw(img)
+    S = W / 1920
+    if ground_on:
+        gcol = _mix(bg, ground, 0.45)
+        d.rectangle([0, ground_y + 6 * S, W, H], fill=gcol)
+        d.line([(0, ground_y + 6 * S), (W, ground_y + 6 * S)], fill=_mix(bg, ground, 0.9), width=int(4 * S))
+    if texture:
+        dot = _mix(bg, "#000000" if not dark else "#ffffff", 0.07)
+        step, r = int(48 * S), max(1, int(2.2 * S))
+        for y in range(step, int(ground_y if ground_on else H), step):
+            for x in range(step // 2, W, step):
+                d.ellipse([x - r, y - r, x + r, y + r], fill=dot)
+    return img
+
 
 
 def slot_x(pos, W):
@@ -142,6 +192,14 @@ def _sign(pen, d, x, cy, label, family, theme, S, W, big=False):
     if big:
         f, lines, size = fit_text(d, text, family, 620 * S, 2, int(150 * S), int(60 * S), bold=True)
         lh = size * 1.1
+        tw = max(d.textlength(l, font=f) for l in lines)
+        bw2, bh2 = tw + 110 * S, lh * len(lines) + 90 * S
+        sh = _mix(theme["bg"], "#000000", 0.12 if not _is_dark(theme["bg"]) else 0.35)
+        d.rounded_rectangle([x - bw2 / 2 + 14 * S, cy - bh2 / 2 + 16 * S, x + bw2 / 2 + 14 * S, cy + bh2 / 2 + 16 * S],
+                            radius=34 * S, fill=sh)
+        d.rounded_rectangle([x - bw2 / 2, cy - bh2 / 2, x + bw2 / 2, cy + bh2 / 2], radius=34 * S,
+                            fill=_mix(theme["bg"], theme["accent"], 0.12), outline=theme["ink"],
+                            width=max(2, pen.w // 2))
         for i, l in enumerate(lines):
             d.text((x, cy + (i - (len(lines) - 1) / 2) * lh), l, font=f, fill=theme["accent"], anchor="mm")
         return
@@ -220,79 +278,6 @@ def fmt_value(v, unit=""):
     if unit == "%":
         return t + "%"
     return t + (" " + unit if unit else "")
-
-
-CHART_COLORS = ["#4895ef", "#e4572e", "#2a9d8f", "#ffb703", "#9b5de5", "#f15bb5", "#8ecae6", "#fb8500"]
-
-
-def _chart(pen, d, x, cy, p, family, theme, S, W):
-    data = [(str(it.get("label", ""))[:14], _num(it.get("value"))) for it in (p.get("data") or [])
-            if isinstance(it, dict)]
-    data = [(l, v) for l, v in data if v is not None][:8]
-    if not data:
-        return
-    kind = (p.get("type") or "bar").lower()
-    unit = p.get("unit") or ""
-    bw, bh = 820 * S, 560 * S
-    x0 = max(30 * S, min(W - bw - 30 * S, x - bw / 2))
-    y0 = cy - bh / 2
-    panel = "#ffffff" if theme["bg"] != THEMES["Chalkboard"]["bg"] else "#1c2621"
-    pen.rect(x0, y0, x0 + bw, y0 + bh, fill=panel)
-    title = str(p.get("title") or p.get("label") or "")
-    if title:
-        f, lines, size = fit_text(d, title, family, bw - 60 * S, 1, int(44 * S), int(28 * S))
-        d.text((x0 + bw / 2, y0 + 44 * S), lines[0], font=f, fill=theme["ink"], anchor="mm")
-    fl = get_font(28 * S, family, False)
-    fv = get_font(32 * S, family, True)
-    ax0, ay0, ax1, ay1 = x0 + 70 * S, y0 + (100 if title else 50) * S, x0 + bw - 40 * S, y0 + bh - 70 * S
-    if kind == "pie":
-        total = sum(max(0, v) for _, v in data) or 1
-        r = min(ax1 - ax0, ay1 - ay0) / 2 * 0.95
-        pcx, pcy = ax0 + r + 10 * S, (ay0 + ay1) / 2 + 15 * S
-        a = -90
-        for k, (lab, v) in enumerate(data):
-            sweep = 360 * max(0, v) / total
-            d.pieslice([pcx - r, pcy - r, pcx + r, pcy + r], a, a + sweep, fill=CHART_COLORS[k % 8],
-                       outline=theme["ink"], width=max(2, pen.w // 3))
-            a += sweep
-        pen.circle(pcx, pcy, r, width=pen.w * 0.6)
-        lx = pcx + r + 40 * S
-        for k, (lab, v) in enumerate(data):
-            ly = ay0 + 20 * S + k * 52 * S
-            d.rectangle([lx, ly - 14 * S, lx + 28 * S, ly + 14 * S], fill=CHART_COLORS[k % 8])
-            d.text((lx + 42 * S, ly), f"{lab}  {fmt_value(v, unit)}", font=fl, fill=theme["ink"], anchor="lm")
-        return
-    vals = [v for _, v in data]
-    if kind == "line":  # zoom to the data so small changes are visible
-        pad = (max(vals) - min(vals)) * 0.15 or abs(max(vals)) * 0.1 or 1
-        vmax, vmin = max(vals) + pad, min(vals) - pad
-    else:
-        vmax = max(max(vals), 0)
-        vmin = min(min(vals), 0)
-    span = (vmax - vmin) or 1
-    def ypos(v):
-        return ay1 - (v - vmin) / span * (ay1 - ay0 - 40 * S)
-    pen.line([(ax0, ay1), (ax1, ay1)], width=pen.w * 0.6)
-    pen.line([(ax0, ay0), (ax0, ay1)], width=pen.w * 0.6)
-    n = len(data)
-    step = (ax1 - ax0) / n
-    if kind == "line":
-        pts = [(ax0 + step * (k + 0.5), ypos(v)) for k, (_, v) in enumerate(data)]
-        if len(pts) > 1:
-            pen.line(pts, width=pen.w * 0.9, color=theme["accent"], wob=False)
-        for k, ((lab, v), pt) in enumerate(zip(data, pts)):
-            pen.dot(pt[0], pt[1], 9 * S, color=theme["accent"])
-            d.text((pt[0], pt[1] - 30 * S), fmt_value(v, unit), font=fv, fill=theme["ink"], anchor="mm")
-            d.text((pt[0], ay1 + 32 * S), lab, font=fl, fill=theme["ink"], anchor="mm")
-        return
-    bar_w = step * 0.62
-    for k, (lab, v) in enumerate(data):
-        bx = ax0 + step * k + (step - bar_w) / 2
-        top, base = ypos(max(v, 0)), ypos(min(v, 0))
-        col = theme["accent"] if v == max(vals) else CHART_COLORS[(k + 2) % 8]
-        pen.rect(bx, top, bx + bar_w, max(top + 2, base), fill=col, width=pen.w * 0.55)
-        d.text((bx + bar_w / 2, top - 24 * S), fmt_value(v, unit), font=fv, fill=theme["ink"], anchor="mm")
-        d.text((bx + bar_w / 2, ay1 + 32 * S), lab, font=fl, fill=theme["ink"], anchor="mm")
 
 
 def _photo(pen, d, img, x, cy, p, family, theme, S, W):
@@ -376,13 +361,24 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
     S = 2  # supersample
     W, H = W0 * S, H0 * S
     theme = dict(THEMES.get(style.get("theme", "Paper"), THEMES["Paper"]))
+    sec_name = (slide.get("section") or "").strip()
     if style.get("accent"):
         theme["accent"] = style["accent"]
+        theme["accent_light"] = _mix(theme["bg"], theme["accent"], 0.22)
+    elif style.get("section_colors", True) and sec_name:
+        pal = SECTION_ACCENTS_DARK if _is_dark(theme["bg"]) else SECTION_ACCENTS
+        theme["accent"] = pal[int(hashlib.md5(sec_name.lower().encode()).hexdigest()[:6], 16) % len(pal)]
+        theme["accent_light"] = _mix(theme["bg"], theme["accent"], 0.22)
     family = style.get("font", "Hand (Segoe Print)")
     if seed is None:
         seed = int(hashlib.md5(json.dumps(slide, sort_keys=True).encode()).hexdigest()[:8], 16)
 
-    img = Image.new("RGB", (W, H), theme["bg"])
+    ground_y = 960 * S
+    if style.get("backdrop", True):
+        img = _backdrop(theme["bg"], theme["ground"], W, H, ground_y, bool(style.get("ground_line", True)),
+                        style.get("texture", True)).copy()
+    else:
+        img = Image.new("RGB", (W, H), theme["bg"])
     d = ImageDraw.Draw(img)
     pen = Pen(d, width=11 * S, color=theme["ink"], wobble=style.get("wobble", 1.0), seed=seed, bg=theme["bg"])
     font_fn = lambda size, bold=False: get_font(size, family, bold)
@@ -415,22 +411,30 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
     # ---------- header
     top_y = 60 * S
     if section and style.get("show_section", True):
-        fs = get_font(28 * S, family, False)
-        d.text((60 * S, 50 * S), section.upper(), font=fs, fill=theme["sub"], anchor="lm")
-        top_y = 90 * S
+        fs = get_font(26 * S, family, True)
+        txt = section.upper()
+        tw = d.textlength(txt, font=fs)
+        d.rounded_rectangle([44 * S, 30 * S, 44 * S + tw + 40 * S, 72 * S], radius=21 * S, fill=theme["accent"])
+        d.text((64 * S, 51 * S), txt, font=fs, fill=theme["bg"] if _is_dark(theme["accent"]) else "#1d1d1f",
+               anchor="lm")
+        top_y = 96 * S
     if show_caption:
         f, lines, size = fit_text(d, caption, family, W * 0.86, 2, int(76 * S), int(42 * S))
         lh = size * 1.18
+        # marker-pen highlight behind the last line, like someone went over it with a highlighter
+        last = lines[-1]
+        lw = d.textlength(last, font=f)
+        ly = top_y + lh * (len(lines) - 1) + lh / 2
+        hl = _mix(theme["bg"], theme["accent"], 0.32 if not _is_dark(theme["bg"]) else 0.28)
+        hx0, hx1 = W / 2 - lw / 2 - 18 * S, W / 2 + lw / 2 + 18 * S
+        d.polygon([(hx0, ly + size * 0.02), (hx1, ly - size * 0.04), (hx1 + 6 * S, ly + size * 0.46),
+                   (hx0 - 4 * S, ly + size * 0.50)], fill=hl)
         for i, l in enumerate(lines):
             d.text((W / 2, top_y + lh * i + lh / 2), l, font=f, fill=theme["ink"], anchor="mm")
-        # hand drawn underline
-        uw = min(W * 0.5, max(d.textlength(l, font=f) for l in lines) * 0.6)
-        uy = top_y + lh * len(lines) + 10 * S
-        pen.line([(W / 2 - uw / 2, uy), (W / 2 + uw / 2, uy - 4 * S)], width=6 * S, color=theme["accent"])
 
-    ground_y = 960 * S
-    if style.get("ground_line", True):
+    if style.get("ground_line", True) and not style.get("backdrop", True):
         pen.line([(70 * S, ground_y + 8 * S), (W - 70 * S, ground_y + 2 * S)], width=5 * S, color=theme["ground"])
+    shadow = _mix(theme["bg"], "#000000", 0.12 if not _is_dark(theme["bg"]) else 0.35)
 
     figures = [f for f in (slide.get("figures") or []) if isinstance(f, dict)][:4]
     props = [p for p in (slide.get("props") or []) if isinstance(p, dict)][:4]
@@ -472,7 +476,8 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
         if ("prop", pi) in hidden:
             continue
         if name == "chart":
-            _chart(pen, d, x, 590 * S, p, family, theme, S, W)
+            from .charts import draw_chart
+            draw_chart(pen, d, x, 590 * S, p, family, theme, S, W, wide=not figures)
             continue
         if name == "logo":
             try:
@@ -500,11 +505,14 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
             _sign(pen, d, x, 560 * S, label or name.replace("_", " ").title(), family, theme, S, W)
             continue
         if key in GROUNDED:
-            psz = 380 * S * size
+            psz = 400 * S * size
             cy = ground_y - psz * 0.47
+            d.ellipse([x - psz * 0.45, ground_y - 10 * S, x + psz * 0.45, ground_y + 22 * S], fill=shadow)
         else:
-            psz = 300 * S * size
+            psz = 330 * S * size
             cy = 590 * S
+            br = psz * 0.68
+            d.ellipse([x - br, cy - br, x + br, cy + br], fill=_mix(theme["bg"], theme["accent"], 0.13))
         draw_prop(pen, key, x, cy, psz, theme["accent"], theme["accent_light"], font_fn)
         if label:
             fl = get_font(38 * S, family, True)
@@ -514,6 +522,8 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
 
     # ---------- figures
     looks = figure_looks(slide, style, len(figures))
+    for x in fig_xs:
+        d.ellipse([x - fig_h * 0.2, ground_y - 8 * S, x + fig_h * 0.2, ground_y + 18 * S], fill=shadow)
     for i, (fg, x) in enumerate(zip(figures, fig_xs)):
         facing = (fg.get("facing") or "").lower()
         if facing not in ("left", "right"):

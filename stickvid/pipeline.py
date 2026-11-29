@@ -21,7 +21,8 @@ DEFAULTS = {
     "voice": "kokoro:af_heart", "voice2": "kokoro:am_michael", "voice3": "kokoro:bf_emma",
     "voice_style": "natural", "tts_speed": 1.0, "device": "auto",
     "cloud": {}, "openai_style": "", "clone_sample": "", "normalize_audio": True,
-    "smart_reading": True,       # narrator-style numbers/dates/abbreviations + punctuation pauses (Shelf Reader rules)
+    "smart_reading": True,
+    "section_colors": True, "backdrop": True, "texture": True,   # livelier slides       # narrator-style numbers/dates/abbreviations + punctuation pauses (Shelf Reader rules)
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
     "music_path": "", "music_volume": 0.10, "burn_subtitles": False,
     "comfy_url": "http://127.0.0.1:8188", "comfy_workflow": "",
@@ -86,7 +87,8 @@ def subtitle_chunks(text, max_words=9):
 def style_from(settings, project=None):
     st = {k: settings[k] for k in ("width", "height", "theme", "font", "accent", "show_captions",
                                    "show_section", "ground_line", "wobble")}
-    for k in ("host_looks", "use_host_looks", "show_host_names", "watermark", "channel_name", "logo_path"):
+    for k in ("host_looks", "use_host_looks", "show_host_names", "watermark", "channel_name", "logo_path",
+              "section_colors", "backdrop", "texture"):
         if k in settings:
             st[k] = settings[k]
     if project is not None:

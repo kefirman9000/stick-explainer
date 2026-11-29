@@ -33,7 +33,10 @@ SCENE_RULES = f"""Each slide has:
     Special props: "board" (label = up to 4 short bullet lines separated by \\n),
                    "text" (label = a big number or short phrase, e.g. "72%"),
                    "sign" (label = short text on a sign),
-                   "chart" — ONLY when the narration gives 2+ real numbers to compare: {{"name": "chart", "type": "bar|line|pie", "title": "...", "unit": "$|%|km|...", "data": [{{"label": "2010", "value": 12.5}}, ...]}} with the real values (max 8){{photo_rule}}
+                   "chart" — ONLY for real numbers the narration actually says: {{"name": "chart", "type": "bar|line|pie|timeline|stat", "title": "what is measured", "unit": "$|%|km|people|...", "data": [{{"label": "2010", "value": 12.5}}, ...]}} (max 8 items, values are plain numbers in ONE unit).
+                     Pick the type that fits:  "line" = one thing changing over time (labels are years/months);  "bar" = comparing different things;  "pie" = parts of one whole that add up (shares, %);  "timeline" = WHEN things happened (value = the year, negative for BC; label = the event);  "stat" = one striking number.
+                     Never chart numbers in different units together, never invent numbers, never use pie for things that don't add up to a whole.
+                   "chart_up", "chart_down", "bar_chart", "pie_chart" are just doodle icons (no numbers) — use them only as a symbol of growth / decline / data, never instead of a real chart when the narration gives numbers.{{photo_rule}}
 - "image_prompt": one short sentence describing the picture (used if the user renders with an image model).
 Make the visuals match what is being said. Vary poses and props between slides. Never put a figure and a prop in the same position."""
 
@@ -241,18 +244,13 @@ def clean_slide(s, section=""):
             name = "photo"
         q = {"name": name}
         if name == "chart":
-            data = []
-            for it in (p.get("data") or [])[:8]:
-                if isinstance(it, dict):
-                    try:
-                        v = float(str(it.get("value")).replace(",", "").replace("%", "").replace("$", ""))
-                    except (TypeError, ValueError):
-                        continue
-                    data.append({"label": str(it.get("label", ""))[:16], "value": v})
-            if len(data) < 2:
+            from .charts import clean_data
+            data = clean_data(p.get("data"))
+            if not data:
                 continue
-            q.update(type=str(p.get("type") or "bar").lower() if str(p.get("type")).lower() in ("bar", "line", "pie")
-                     else "bar", title=str(p.get("title") or "")[:50], unit=str(p.get("unit") or "")[:6], data=data)
+            t = str(p.get("type") or "bar").lower()
+            q.update(type=t if t in ("bar", "line", "pie", "donut", "timeline", "stat") else "bar",
+                     title=str(p.get("title") or "")[:50], unit=str(p.get("unit") or "")[:10], data=data)
         if name == "photo":
             qry = str(p.get("query") or p.get("label") or "").strip()
             if not qry:
