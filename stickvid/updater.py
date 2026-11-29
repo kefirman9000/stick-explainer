@@ -9,6 +9,10 @@ import zipfile
 
 import requests
 
+from . import net
+
+net.use_system_certificates()  # antivirus HTTPS scanning (e.g. Bitdefender) otherwise breaks updates
+
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERSION_FILE = os.path.join(APP_DIR, "version.json")
 KEEP = {"settings.json", "projects", "voices", ".venv", "tools", "version.json", "fonts", "music", "releases",
@@ -26,7 +30,7 @@ def local_version():
 
 def latest(repo, branch="main"):
     """Newest commit that changed the app (skips '[release]' commits that only add download zips)."""
-    r = requests.get(f"https://api.github.com/repos/{repo}/commits", params={"sha": branch, "per_page": 20},
+    r = _get(f"https://api.github.com/repos/{repo}/commits", params={"sha": branch, "per_page": 20},
                      timeout=15, headers={"Accept": "application/vnd.github+json"})
     if r.status_code == 404:
         raise RuntimeError(f"Repo {repo} (branch {branch}) not found or private.")
@@ -35,6 +39,13 @@ def latest(repo, branch="main"):
     pick = next((c for c in commits if not c["commit"]["message"].startswith(RELEASE_TAG)), commits[0])
     return {"commit": pick["sha"], "date": pick["commit"]["committer"]["date"],
             "message": pick["commit"]["message"].splitlines()[0]}
+
+
+def _get(url, **kw):
+    try:
+        return requests.get(url, **kw)
+    except requests.exceptions.RequestException as e:
+        raise RuntimeError(net.friendly(e)) from None
 
 
 def check(repo, branch="main"):
@@ -46,7 +57,7 @@ def check(repo, branch="main"):
 def apply_update(repo, branch="main", log=print):
     new = latest(repo, branch)
     log(f"Downloading {repo}@{new['commit'][:7]}…")
-    r = requests.get(f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}", timeout=120)
+    r = _get(f"https://codeload.github.com/{repo}/zip/refs/heads/{branch}", timeout=120)
     r.raise_for_status()
     z = zipfile.ZipFile(io.BytesIO(r.content))
     top = z.namelist()[0].split("/")[0]

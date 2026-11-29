@@ -20,6 +20,9 @@ from PIL import Image, ImageTk
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP_DIR)
 
+from stickvid import net  # noqa: E402
+
+net.use_system_certificates()  # trust Windows' certificates too (antivirus HTTPS scanning)
 from stickvid import theme  # noqa: E402
 from stickvid import analytics, selftest, script_gen, services, sfx, sources, tts, updater, youtube  # noqa: E402
 from stickvid.pipeline import DEFAULTS, render_project, slugify, Cancelled, fmt_ts, style_from  # noqa: E402
