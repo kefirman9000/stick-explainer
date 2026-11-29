@@ -480,7 +480,7 @@ Return JSON: {{"slides": [ ... exactly {len(part)} slides in the same order ... 
 def generate_project(llm, topic, minutes=10, audience="curious adults", tone="friendly, clear, a little funny",
                      extra="", log=print, progress=None, cancel=None, source=None, fmt="narrator",
                      speakers=("Narrator",), language="English", factcheck=True, photos=True, lessons="",
-                     review=None):
+                     review=None, verify_numbers=True):
     speakers = [x for x in speakers if x] or ["Narrator"]
     speakers = speakers[:{"narrator": 1, "duo": 2, "trio": 3}.get(fmt, 1)]
     if source:
@@ -520,6 +520,11 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
         fact_check(llm, slides, outline, source, log=log, cancel=cancel, language=language)
         if progress:
             progress(1.0)
+    if verify_numbers:
+        from .numcheck import check_slides
+        n = check_slides(slides, log=log)
+        if n:
+            log(f"Number check: fixed {n} chart(s) whose numbers weren't in the narration")
     words = sum(word_count(s["narration"]) for s in slides)
     log(f"Script done: {len(slides)} slides, {words} words (~{words / WORDS_PER_MIN:.1f} min)")
     desc = outline["description"]

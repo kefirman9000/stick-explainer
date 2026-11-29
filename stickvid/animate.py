@@ -66,8 +66,24 @@ def reveal_schedule(slide, speech_dur):
     return sorted(((t, i) for t, i in out), key=lambda r: r[0])
 
 
-def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK, reveals=()):
-    """[(state, seconds)] where state = (talk, blink, alt, number of items revealed)."""
+GROW_SECS = 1.0   # how long a chart or diagram takes to build itself
+GROW_STEPS = 10   # distinct drawings while it builds
+
+
+def growable(slide):
+    """Reveal ids of props that build themselves (charts and diagrams)."""
+    from .diagrams import resolve
+    out = set()
+    for i, p in enumerate([p for p in (slide.get("props") or []) if isinstance(p, dict)][:4]):
+        name = (p.get("name") or "").lower()
+        if name == "chart" or resolve(name):
+            out.add(("prop", i))
+    return out
+
+
+def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK, reveals=(), grow=()):
+    """[(state, seconds)] where state = (talk, blink, alt, items revealed, growing item, grow step).
+    grow: reveal ids that build themselves over GROW_SECS after they appear."""
     rng = random.Random(seed)
     n = max(1, int(round(total_dur / tick)))
     loud = loudness_track(wav_path, tick) if talks else np.zeros(0, dtype=bool)
@@ -99,7 +115,16 @@ def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK, reveals=()):
             t += rng.uniform(1.4, 2.6)
     times = [t for t, _ in reveals]
     shown = [sum(1 for t in times if t <= i * tick) for i in range(n)]
-    states = list(zip(mouth.tolist(), blink.tolist(), alt.tolist(), shown))
+    growing = [(-1, GROW_STEPS)] * n
+    for gi, (t0, rid) in enumerate(reveals):
+        if rid not in grow:
+            continue
+        for i in range(int(t0 / tick), min(n, int((t0 + GROW_SECS) / tick) + 1)):
+            step = int((i * tick - t0) / GROW_SECS * GROW_STEPS)
+            if 0 <= step < GROW_STEPS:
+                growing[i] = (gi, step + 1)  # never draw step 0 (empty) — the panel appears already moving
+    states = [(m, b, a, k, g[0], g[1]) for m, b, a, k, g in
+              zip(mouth.tolist(), blink.tolist(), alt.tolist(), shown, growing)]
     out = []
     for st in states:
         if out and out[-1][0] == st:
@@ -125,9 +150,14 @@ def frame_jobs(slide, frames_dir, key, tl, reveals=()):
         if st in paths:
             continue
         k = st[3] if len(st) > 3 else len(order)
-        p = os.path.abspath(os.path.join(frames_dir, f"{key}_{int(st[0])}{int(st[1])}{int(st[2])}_{k}.png"))
+        gi, gs = (st[4], st[5]) if len(st) > 5 else (-1, GROW_STEPS)
+        tag = f"_g{gi}-{gs}" if gi >= 0 and gs < GROW_STEPS else ""
+        p = os.path.abspath(os.path.join(frames_dir, f"{key}_{int(st[0])}{int(st[1])}{int(st[2])}_{k}{tag}.png"))
         if not os.path.isfile(p):
-            jobs.append((p, {"talk": st[0], "blink": st[1], "alt": st[2], "hidden": set(order[k:])}))
+            anim = {"talk": st[0], "blink": st[1], "alt": st[2], "hidden": set(order[k:])}
+            if tag:
+                anim["grow"] = {order[gi]: gs / GROW_STEPS}
+            jobs.append((p, anim))
         paths[st] = p
     lines = ["ffconcat version 1.0"]
     for st, d in tl:
@@ -145,5 +175,6 @@ def build_frames(slide, style, frames_dir, key, tl, reveals=()):
     return text
 
 
-def slide_timeline(slide, wav_path, dur, seed, reveals=()):
-    return timeline(wav_path, dur, talks=talker_index(slide) >= 0, seed=seed, reveals=reveals)
+def slide_timeline(slide, wav_path, dur, seed, reveals=(), grow_on=True):
+    return timeline(wav_path, dur, talks=talker_index(slide) >= 0, seed=seed, reveals=reveals,
+                    grow=growable(slide) if grow_on else ())

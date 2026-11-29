@@ -221,7 +221,19 @@ class _Ctx:
                                  width=max(2, int(self.pen.w * 0.45)) if outline else 0)
 
 
-def draw_chart(pen, d, x, cy, p, family, theme, S, W, wide=False):
+def ease(t):
+    t = max(0.0, min(1.0, float(t)))
+    return 1 - (1 - t) ** 3
+
+
+def _count(v, e, display):
+    """Count-up value while a chart animates in (ranges and text values just appear at the end)."""
+    if e >= 0.999 or display:
+        return v
+    return round(v * e) if float(v).is_integer() else v * e
+
+
+def draw_chart(pen, d, x, cy, p, family, theme, S, W, wide=False, t=1.0):
     data = clean_data(p.get("data"))
     title = str(p.get("title") or p.get("label") or "").strip()
     unit = str(p.get("unit") or "").strip()
@@ -237,7 +249,7 @@ def draw_chart(pen, d, x, cy, p, family, theme, S, W, wide=False):
     y0 = cy - bh / 2
     box = (x0, y0, x0 + bw, y0 + bh)
     {"stat": _stat, "versus": _versus, "cards": _cards, "timeline": _timeline, "line": _line, "donut": _donut,
-     "hbar": _hbar, "bar": _bar}[kind](c, box, data, title, unit)
+     "hbar": _hbar, "bar": _bar}[kind](c, box, data, title, unit, ease(t))
     return kind
 
 
@@ -250,12 +262,12 @@ def _title(c, box, title, y_off=52):
     return y0 + (y_off + 44) * c.S
 
 
-def _stat(c, box, data, title, unit):
+def _stat(c, box, data, title, unit, e=1.0):
     S, (x0, y0, x1, y1) = c.S, box
     it = data[0]
     c.card(x0, y0 + 60 * S, x1, y1 - 60 * S)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-    big = fmt(it["value"], unit, it.get("display"), full=True)
+    big = fmt(_count(it["value"], e, it.get("display")), unit, it.get("display") if e >= 0.999 else None, full=True)
     f, big = c.fit(big, x1 - x0 - 80 * S, 150, 60, bold=True)
     c.d.text((cx, cy - 20 * S), big, font=f, fill=c.theme["accent"], anchor="mm")
     lab = it["label"] or title
@@ -284,7 +296,7 @@ def _ratio_text(a, b):
     return f"about {t} times as much"
 
 
-def _versus(c, box, data, title, unit):
+def _versus(c, box, data, title, unit, e=1.0):
     S, (x0, y0, x1, y1) = c.S, box
     ty = _title(c, box, title, 40)
     a, b = data[0], data[1]
@@ -300,12 +312,13 @@ def _versus(c, box, data, title, unit):
         mid = cx0 + cw / 2
         fl, lab = c.fit(it["label"], cw - 50 * S, 40, 24, bold=True)
         c.d.text((mid, top + 55 * S), lab, font=fl, fill=c.ink, anchor="mm")
-        fv, val = c.fit(fmt(it["value"], unit, it.get("display"), full=True), cw - 40 * S, 96, 40, bold=True)
+        fv, val = c.fit(fmt(_count(it["value"], e, it.get("display")), unit,
+                            it.get("display") if e >= 0.999 else None, full=True), cw - 40 * S, 96, 40, bold=True)
         c.d.text((mid, top + (bot - top) * 0.47), val, font=fv, fill=col, anchor="mm")
         # proportional bar when the two are on a comparable scale
         mx = max(abs(a["value"]), abs(b["value"])) or 1
         if min(abs(a["value"]), abs(b["value"])) / mx > 0.02:
-            bl = (cw - 80 * S) * abs(it["value"]) / mx
+            bl = (cw - 80 * S) * abs(it["value"]) / mx * e
             by = bot - 60 * S
             c.d.rounded_rectangle([cx0 + 40 * S, by - 14 * S, cx0 + cw - 40 * S, by + 14 * S], radius=14 * S,
                                   fill=c.grid)
@@ -316,13 +329,13 @@ def _versus(c, box, data, title, unit):
     c.d.ellipse([vx - r, vy - r, vx + r, vy + r], fill=c.ink)
     c.d.text((vx, vy), "vs", font=c.font(36, True), fill=c.panel, anchor="mm")
     rt = _ratio_text(a["value"], b["value"])
-    if rt and a["value"] * b["value"] > 0:
+    if rt and a["value"] * b["value"] > 0 and e >= 0.999:
         who = (a, b)[big_one]["label"]
         f, t = c.fit(f"{who}: {rt}" if who else rt, x1 - x0 - 60 * S, 40, 24, bold=True)
         c.d.text(((x0 + x1) / 2, y1 - 30 * S), t, font=f, fill=c.ink, anchor="mm")
 
 
-def _cards(c, box, data, title, unit):
+def _cards(c, box, data, title, unit, e=1.0):
     S, (x0, y0, x1, y1) = c.S, box
     ty = _title(c, box, title, 40)
     n = len(data)
@@ -335,13 +348,15 @@ def _cards(c, box, data, title, unit):
         col = cols[k % len(cols)]
         c.card(cx0, top, cx0 + cw, bot, fill=mix(c.panel, col, 0.12))
         mid = cx0 + cw / 2
+        if k >= math.ceil(n * e - 1e-9) and e < 0.999:
+            continue
         fv, val = c.fit(fmt(it["value"], unit, it.get("display"), full=True), cw - 40 * S, 80, 30, bold=True)
         c.d.text((mid, (top + bot) / 2 - 20 * S), val, font=fv, fill=col, anchor="mm")
         fl, lab = c.fit(it["label"], cw - 40 * S, 36, 20, bold=True)
         c.d.text((mid, (top + bot) / 2 + 60 * S), lab, font=fl, fill=c.ink, anchor="mm")
 
 
-def _timeline(c, box, data, title, unit):
+def _timeline(c, box, data, title, unit, e=1.0):
     S, (x0, y0, x1, y1) = c.S, box
     c.card(x0, y0, x1, y1)
     ty = _title(c, box, title)
@@ -361,7 +376,10 @@ def _timeline(c, box, data, title, unit):
     c.d.polygon([(lx1 + 60 * S, ly), (lx1 + 30 * S, ly - 18 * S), (lx1 + 30 * S, ly + 18 * S)], fill=c.ink)
     cols = palette(c.theme)
     fy = c.font(44, True)
+    shown = n if e >= 0.999 else math.ceil(n * e - 1e-9)
     for k, (it, x) in enumerate(zip(items, xs)):
+        if k >= shown:
+            break
         col = cols[k % len(cols)]
         up = k % 2 == 0
         c.d.ellipse([x - 20 * S, ly - 20 * S, x + 20 * S, ly + 20 * S], fill=col, outline=c.ink,
@@ -400,7 +418,7 @@ def _axes(c, box, ty, vals, unit, zero_based=True, left_pad=150):
     return ax0, ax1, ay0, ay1, ypos
 
 
-def _bar(c, box, data, title, unit):
+def _bar(c, box, data, title, unit, e=1.0):
     S, (x0, y0, x1, y1) = c.S, box
     c.card(x0, y0, x1, y1)
     ty = _title(c, box, title)
@@ -415,19 +433,21 @@ def _bar(c, box, data, title, unit):
     fv = c.font(32 if n <= 5 else 26, True)
     for k, r in enumerate(data):
         bx = ax0 + step * k + (step - bw) / 2
-        top, base = ypos(max(r["value"], 0)), ypos(min(r["value"], 0))
+        top, base = ypos(max(r["value"] * e, 0)), ypos(min(r["value"] * e, 0))
         col = acc if r["value"] == vmax else base_col
         if base - top > 2:
             rad = min(18 * S, bw / 3, (base - top) / 2)
             c.d.rounded_rectangle([bx, top, bx + bw, base], radius=rad, fill=col)
         vy = top - 24 * S if r["value"] >= 0 else base + 24 * S
-        c.d.text((bx + bw / 2, vy), fmt(r["value"], unit, r.get("display")), font=fv, fill=c.ink, anchor="mm")
+        if e > 0.15:
+            c.d.text((bx + bw / 2, vy), fmt(_count(r["value"], e, r.get("display")), unit,
+                                            r.get("display") if e >= 0.999 else None), font=fv, fill=c.ink, anchor="mm")
         fl, lab = c.fit(r["label"], step * 0.98, 28, 18)
         c.d.text((bx + bw / 2, ay1 + 34 * S), lab, font=fl, fill=c.ink, anchor="mm")
     c.d.line([(ax0, ypos(0)), (ax1, ypos(0))], fill=c.ink, width=3 * S)
 
 
-def _hbar(c, box, data, title, unit):
+def _hbar(c, box, data, title, unit, e=1.0):
     S, (x0, y0, x1, y1) = c.S, box
     c.card(x0, y0, x1, y1)
     ty = _title(c, box, title)
@@ -445,15 +465,16 @@ def _hbar(c, box, data, title, unit):
         cy = top + rh * (k + 0.5)
         f2, lab = c.fit(r["label"], lab_w - 20 * S, 30 if n <= 5 else 24, 16)
         c.d.text((bx0 - 20 * S, cy), lab, font=f2, fill=c.ink, anchor="rm")
-        bl = max(10 * S, (bx1 - bx0) * abs(r["value"]) / vmax)
+        bl = max(10 * S, (bx1 - bx0) * abs(r["value"]) / vmax * e)
         h = min(rh * 0.62, 70 * S)
         c.d.rounded_rectangle([bx0, cy - h / 2, bx1, cy + h / 2], radius=h / 2, fill=c.grid)
         c.d.rounded_rectangle([bx0, cy - h / 2, bx0 + bl, cy + h / 2], radius=h / 2,
                               fill=acc if k == 0 else mix(acc, c.panel, 0.4))
-        c.d.text((bx1 + 20 * S, cy), fmt(r["value"], unit, r.get("display")), font=fv, fill=c.ink, anchor="lm")
+        c.d.text((bx1 + 20 * S, cy), fmt(_count(r["value"], e, r.get("display")), unit,
+                                         r.get("display") if e >= 0.999 else None), font=fv, fill=c.ink, anchor="lm")
 
 
-def _line(c, box, data, title, unit):
+def _line(c, box, data, title, unit, e=1.0):
     S, (x0, y0, x1, y1) = c.S, box
     c.card(x0, y0, x1, y1)
     ty = _title(c, box, title)
@@ -465,20 +486,34 @@ def _line(c, box, data, title, unit):
     pts = [(ax0 + 30 * S + (ax1 - ax0 - 60 * S) * (k / (n - 1) if n > 1 else 0.5), ypos(r["value"]))
            for k, r in enumerate(data)]
     acc = c.theme["accent"]
-    c.d.polygon(pts + [(pts[-1][0], ay1), (pts[0][0], ay1)], fill=mix(c.panel, acc, 0.16))
-    c.d.line(pts, fill=acc, width=int(10 * S), joint="curve")
+    all_pts = pts
+    if e < 0.999 and n > 1:  # draw the line left to right
+        pos = e * (n - 1)
+        whole = int(pos)
+        pts = all_pts[:whole + 1]
+        if whole < n - 1:
+            (xa, ya), (xb, yb) = all_pts[whole], all_pts[whole + 1]
+            f = pos - whole
+            pts = pts + [(xa + (xb - xa) * f, ya + (yb - ya) * f)]
+    if len(pts) > 1:
+        c.d.polygon(pts + [(pts[-1][0], ay1), (pts[0][0], ay1)], fill=mix(c.panel, acc, 0.16))
+        c.d.line(pts, fill=acc, width=int(10 * S), joint="curve")
     fv = c.font(30 if n <= 6 else 24, True)
     fl = c.font(28 if n <= 6 else 22)
     every = 1 if n <= 8 else 2
-    for k, ((px, py), r) in enumerate(zip(pts, data)):
+    reached = e * (n - 1) + 1e-6
+    for k, ((px, py), r) in enumerate(zip(all_pts, data)):
+        if k % every == 0 or k == n - 1:
+            c.d.text((px, ay1 + 34 * S), r["label"][:12], font=fl, fill=c.ink, anchor="mm")
+        if k > reached and e < 0.999:
+            continue
         c.d.ellipse([px - 13 * S, py - 13 * S, px + 13 * S, py + 13 * S], fill=c.panel, outline=acc, width=6 * S)
         if k % every == 0 or k == n - 1:
             c.d.text((px, py - 36 * S), fmt(r["value"], unit, r.get("display")), font=fv, fill=c.ink, anchor="mm")
-            c.d.text((px, ay1 + 34 * S), r["label"][:12], font=fl, fill=c.ink, anchor="mm")
     del step
 
 
-def _donut(c, box, data, title, unit):
+def _donut(c, box, data, title, unit, e=1.0):
     S, (x0, y0, x1, y1) = c.S, box
     c.card(x0, y0, x1, y1)
     ty = _title(c, box, title)
@@ -489,14 +524,16 @@ def _donut(c, box, data, title, unit):
     a = -90.0
     rows = sorted(data, key=lambda r: -r["value"])
     for k, r in enumerate(rows):
-        sweep = 360 * r["value"] / total
+        sweep = 360 * r["value"] / total * e
+        if sweep <= 0.01:
+            continue
         c.d.pieslice([pcx - r_out, pcy - r_out, pcx + r_out, pcy + r_out], a, a + sweep, fill=cols[k % len(cols)],
                      outline=c.panel, width=int(5 * S))
         a += sweep
     r_in = r_out * 0.56
     c.d.ellipse([pcx - r_in, pcy - r_in, pcx + r_in, pcy + r_in], fill=c.panel)
     top = rows[0]
-    pct = round(100 * top["value"] / total)
+    pct = round(100 * top["value"] / total * e)
     c.d.text((pcx, pcy - 14 * S), f"{pct}%", font=c.font(64, True), fill=cols[0], anchor="mm")
     f, t = c.fit(top["label"], r_in * 1.7, 28, 18)
     c.d.text((pcx, pcy + 40 * S), t, font=f, fill=c.ink, anchor="mm")

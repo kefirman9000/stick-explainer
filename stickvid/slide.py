@@ -478,12 +478,13 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
         if ("prop", pi) in hidden:
             continue
         from . import diagrams
+        grow = (anim.get("grow") or {}).get(("prop", pi), 1.0)
         if diagrams.resolve(name):
-            diagrams.draw(pen, d, x, 590 * S, p, family, theme, S, W, wide=not figures)
+            diagrams.draw(pen, d, x, 590 * S, p, family, theme, S, W, wide=not figures, t=grow)
             continue
         if name == "chart":
             from .charts import draw_chart
-            draw_chart(pen, d, x, 590 * S, p, family, theme, S, W, wide=not figures)
+            draw_chart(pen, d, x, 590 * S, p, family, theme, S, W, wide=not figures, t=grow)
             continue
         if name == "logo":
             try:

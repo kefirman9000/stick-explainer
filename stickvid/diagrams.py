@@ -112,7 +112,7 @@ def ratio(v):
 
 
 # ---------------------------------------------------------------- drawing
-def draw(pen, d, x, cy, p, family, theme, S, W, wide=False):
+def draw(pen, d, x, cy, p, family, theme, S, W, wide=False, t=1.0):
     kind = resolve(p.get("name"))
     if not kind:
         return None
@@ -124,7 +124,8 @@ def draw(pen, d, x, cy, p, family, theme, S, W, wide=False):
     fn = {"steps": _steps, "cycle": _cycle, "venn": _venn, "pictogram": _pictogram, "gauge": _gauge,
           "quote": _quote, "compare": _compare, "pros_cons": _compare, "pyramid": _pyramid,
           "definition": _definition}[kind]
-    fn(c, box, p)
+    from .charts import ease
+    fn(c, box, p, ease(t))
     return kind
 
 
@@ -177,7 +178,7 @@ def _arrow(c, x0, y0, x1, y1, color, width=8):
                  (x1 - L * math.cos(a + 0.5), y1 - L * math.sin(a + 0.5))], fill=color)
 
 
-def _steps(c, box, p):
+def _steps(c, box, p, e=1.0):
     S = c.S
     items = p.get("items") or items_of(p)
     top = _title(c, box, p)
@@ -188,7 +189,10 @@ def _steps(c, box, p):
     bh = min(340 * S, (y1 - top) * 0.8)
     cy = (top + y1) / 2
     cols = palette(c.theme)
+    shown = n if e >= 0.999 else math.ceil(n * e - 1e-9)
     for k, it in enumerate(items):
+        if k >= shown:
+            break
         bx = x0 + k * (bw + gap)
         col = cols[k % len(cols)]
         c.card(bx, cy - bh / 2, bx + bw, cy + bh / 2, fill=mix(c.panel, col, 0.14), radius=24)
@@ -197,11 +201,11 @@ def _steps(c, box, p):
                     outline=c.ink, width=max(2, int(c.pen.w * 0.4)))
         c.d.text((bx + bw / 2, cy - bh / 2), str(k + 1), font=c.font(34, True), fill="#ffffff", anchor="mm")
         _text_block(c, bx + bw / 2, cy + 14 * S, it, bw - 34 * S, 50 if n <= 3 else 42, 4)
-        if k < n - 1:
+        if k < shown - 1:
             _arrow(c, bx + bw + 12 * S, cy, bx + bw + gap - 14 * S, cy, c.ink, 7)
 
 
-def _cycle(c, box, p):
+def _cycle(c, box, p, e=1.0):
     S = c.S
     items = p.get("items") or items_of(p)
     top = _title(c, box, p)
@@ -211,15 +215,18 @@ def _cycle(c, box, p):
     R = min((y1 - top) / 2 - 70 * S, (x1 - x0) / 2 - 190 * S)
     cols = palette(c.theme)
     angs = [-math.pi / 2 + 2 * math.pi * k / n for k in range(n)]
+    shown = n if e >= 0.999 else math.ceil(n * e - 1e-9)
     # ring of arrows between nodes
-    for k in range(n):
+    for k in range(shown if shown < n else n):
+        if k == shown - 1 and shown < n:
+            break
         a0, a1 = angs[k] + 0.32, angs[k] + 2 * math.pi / n - 0.32
         pts = [(cx + R * math.cos(a0 + (a1 - a0) * t / 16), cy + R * math.sin(a0 + (a1 - a0) * t / 16))
                for t in range(17)]
         c.d.line(pts, fill=c.sub, width=int(6 * S), joint="curve")
         _arrow(c, pts[-3][0], pts[-3][1], pts[-1][0], pts[-1][1], c.sub, 6)
     nw, nh = min(330 * S, R * 1.2), 120 * S
-    for k, it in enumerate(items):
+    for k, it in enumerate(items[:shown]):
         nx, ny = cx + R * math.cos(angs[k]), cy + R * math.sin(angs[k])
         col = cols[k % len(cols)]
         c.card(nx - nw / 2, ny - nh / 2, nx + nw / 2, ny + nh / 2, fill=mix(c.panel, col, 0.18), radius=nh / 2 / S)
@@ -228,14 +235,14 @@ def _cycle(c, box, p):
         _text_block(c, cx, cy, p["label"], R * 1.1, 36, 2)
 
 
-def _venn(c, box, p):
+def _venn(c, box, p, e=1.0):
     S = c.S
     top = _title(c, box, p)
     x0, _, x1, y1 = box
     cy = (top + y1) / 2 + 10 * S
     r = min((y1 - top) / 2 - 20 * S, (x1 - x0) * 0.25)
     cx = (x0 + x1) / 2
-    off = r * 0.62
+    off = r * 0.62 * (1 + (1 - e) * 0.9)
     cols = palette(c.theme)
     from PIL import Image, ImageDraw
     img = getattr(c.d, "_image", None) or c.d.im  # the slide image this ImageDraw paints on
@@ -264,7 +271,7 @@ def _person(c, x, y, h, color):
     c.d.rounded_rectangle([x - h * 0.26, y + hr * 2 + h * 0.05, x + h * 0.26, y + h], radius=h * 0.2, fill=color)
 
 
-def _pictogram(c, box, p):
+def _pictogram(c, box, p, e=1.0):
     S = c.S
     top = _title(c, box, p)
     x0, _, x1, y1 = box
@@ -285,7 +292,8 @@ def _pictogram(c, box, p):
     off = mix(c.panel, c.ink, 0.18)
     for k in range(total):
         r_, col_ = divmod(k, cols_n)
-        _person(c, gx0 + cell * (col_ + 0.5), gy0 + rowh * r_ + rowh * 0.05, ph, acc if k < hit else off)
+        _person(c, gx0 + cell * (col_ + 0.5), gy0 + rowh * r_ + rowh * 0.05, ph,
+                acc if k < round(hit * e) else off)
     tx = gx0 + cell * cols_n + 40 * S
     tw = x1 - tx - 20 * S
     val = str(p.get("value"))
@@ -295,11 +303,11 @@ def _pictogram(c, box, p):
         _text_block(c, tx + tw / 2, (top + y1) / 2 + 60 * S, p["label"], tw, 36, 3, bold=False)
 
 
-def _gauge(c, box, p):
+def _gauge(c, box, p, e=1.0):
     S = c.S
     top = _title(c, box, p)
     x0, _, x1, y1 = box
-    f = ratio(p.get("value")) or 0
+    f = (ratio(p.get("value")) or 0) * e
     cx = (x0 + x1) / 2
     R = min((x1 - x0) * 0.32, (y1 - top) * 0.62)
     cy = top + R + 50 * S
@@ -321,7 +329,7 @@ def _gauge(c, box, p):
         _text_block(c, cx, min(y1 - 30 * S, cy + 150 * S), p["label"], (x1 - x0) * 0.8, 34, 2, bold=False)
 
 
-def _quote(c, box, p):
+def _quote(c, box, p, e=1.0):
     S = c.S
     x0, y0, x1, y1 = box
     c.card(x0, y0 + 30 * S, x1, y1 - 30 * S, fill=mix(c.panel, c.theme["accent"], 0.08))
@@ -333,7 +341,7 @@ def _quote(c, box, p):
         c.d.text((x1 - 70 * S, y1 - 85 * S), by, font=f, fill=c.ink, anchor="rm")
 
 
-def _compare(c, box, p):
+def _compare(c, box, p, e=1.0):
     S = c.S
     top = _title(c, box, p)
     x0, _, x1, y1 = box
@@ -354,6 +362,8 @@ def _compare(c, box, p):
         rh = min(105 * S, (y1 - top - 140 * S) / n)
         fi = c.font(32 if n <= 4 else 28)
         for i, it in enumerate(its):
+            if e < 0.999 and i >= math.ceil(len(its) * e - 1e-9):
+                break
             ly = top + 140 * S + rh * (i + 0.5)
             r = 17 * S
             c.d.ellipse([cx0 + 34 * S - r, ly - r, cx0 + 34 * S + r, ly + r], fill=mix(c.panel, col, 0.25))
@@ -363,7 +373,7 @@ def _compare(c, box, p):
         del fi
 
 
-def _pyramid(c, box, p):
+def _pyramid(c, box, p, e=1.0):
     S = c.S
     items = p.get("items") or items_of(p, limit=5)
     top = _title(c, box, p)
@@ -374,7 +384,10 @@ def _pyramid(c, box, p):
     base_w = min(x1 - x0 - 40 * S, ph * 1.6)
     lh = ph / n
     cols = palette(c.theme)
+    first = 0 if e >= 0.999 else n - math.ceil(n * e - 1e-9)
     for k, it in enumerate(items):
+        if k < first:
+            continue
         ya, yb = top + 10 * S + lh * k, top + 10 * S + lh * (k + 1) - 8 * S
         wa = base_w * (k / n) + 40 * S
         wb = base_w * ((k + 1) / n)
@@ -384,7 +397,7 @@ def _pyramid(c, box, p):
         _text_block(c, cx, (ya + yb) / 2, it, max(200 * S, (wa + wb) / 2 - 50 * S), 42 if n <= 4 else 36, 2)
 
 
-def _definition(c, box, p):
+def _definition(c, box, p, e=1.0):
     S = c.S
     x0, y0, x1, y1 = box
     c.card(x0, y0 + 40 * S, x1, y1 - 40 * S)

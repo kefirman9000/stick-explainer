@@ -22,6 +22,8 @@ DEFAULTS = {
     "voice_style": "natural", "tts_speed": 1.0, "device": "auto",
     "cloud": {}, "openai_style": "", "clone_sample": "", "normalize_audio": True,
     "smart_reading": True,
+    "verify_numbers": True,      # drop chart numbers the narration never says
+    "animate_charts": True,      # bars grow, lines draw, diagrams build in
     "section_colors": True, "backdrop": True, "texture": True,   # livelier slides       # narrator-style numbers/dates/abbreviations + punctuation pauses (Shelf Reader rules)
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
     "music_path": "", "music_volume": 0.10, "burn_subtitles": False,
@@ -391,7 +393,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             akey = "clip:" + clips[i]
         elif s.get("animate") and not generated[i] and animate.can_animate(sl):
             tl = animate.slide_timeline(sl, voice_wavs[i], max(0.2, durs[i] - leads[i]), seed=i * 13 + 7,
-                                        reveals=reveals[i])
+                                        reveals=reveals[i], grow_on=s.get("animate_charts", True))
             if leads[i]:
                 tl = [((False, False, False, 0), leads[i])] + tl
             akey = _h(tl, imgs[i])

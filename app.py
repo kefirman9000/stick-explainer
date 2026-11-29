@@ -312,6 +312,8 @@ class App(tk.Tk):
         self.title_var = tk.StringVar(value="(no project)")
         ttk.Label(tb, textvariable=self.title_var, style="HeaderMuted.TLabel").pack(side="left", padx=18)
         ttk.Button(tb, text="⟳ Update", style="Header.TButton", command=self.check_updates).pack(side="right")
+        ttk.Button(tb, text="🗂 Storyboard", style="Header.TButton", command=self.open_storyboard).pack(
+            side="right", padx=4)
         ttk.Button(tb, text="🩺 Check my setup", style="Header.TButton", command=self.open_selftest).pack(
             side="right", padx=4)
         ver = updater.local_version().get("commit", "")[:7]
@@ -380,13 +382,28 @@ class App(tk.Tk):
                                 values=list(tts.LANGUAGE_VOICES))
         lang_box.pack(side="left")
         lang_box.bind("<<ComboboxSelected>>", lambda e: self._lang_changed())
-        ttk.Checkbutton(o2, text="Fact-check the script", variable=self.fc_on).pack(side="left", padx=(24, 0))
-        ttk.Checkbutton(o2, text="Check the outline first", variable=self.review_on).pack(side="left",
+        o3 = ttk.Frame(f)
+        o3.pack(fill="x", pady=(6, 2))
+        ttk.Label(o3, text="Script", font=big, width=7).pack(side="left")
+        ttk.Checkbutton(o3, text="Fact-check it", variable=self.fc_on).pack(side="left", padx=(4, 0))
+        ttk.Checkbutton(o3, text="Check the outline first", variable=self.review_on).pack(side="left",
                                                                                            padx=(16, 0))
+        self.vn_on = tk.BooleanVar(value=self.s.get("verify_numbers", True))
+        ttk.Checkbutton(o3, text="Charts only use numbers the script says", variable=self.vn_on).pack(
+            side="left", padx=(16, 0))
+        o4 = ttk.Frame(f)
+        o4.pack(fill="x", pady=(2, 6))
+        ttk.Label(o4, text="Video", font=big, width=7).pack(side="left")
+        self.cs_on = tk.BooleanVar(value=self.s.get("check_slides", False))
+        ttk.Checkbutton(o4, text="Check the slides first", variable=self.cs_on).pack(side="left", padx=(4, 0))
+        self.ac_on = tk.BooleanVar(value=self.s.get("animate_charts", True))
+        ttk.Checkbutton(o4, text="Animate charts", variable=self.ac_on).pack(side="left", padx=(16, 0))
+        self.burn_on = tk.BooleanVar(value=self.s.get("burn_subtitles", False))  # shared with the Render tab
+        ttk.Checkbutton(o4, text="Captions on the video", variable=self.burn_on).pack(side="left", padx=(16, 0))
         self.easy_thumb = tk.BooleanVar(value=self.s.get("make_thumbnail", True))
         self.extras_on = tk.BooleanVar(value=self.s.get("make_shorts", True))  # Shorts
-        ttk.Checkbutton(o2, text="Thumbnail", variable=self.easy_thumb).pack(side="left", padx=(16, 0))
-        ttk.Checkbutton(o2, text="3 Shorts", variable=self.extras_on).pack(side="left", padx=(12, 0))
+        ttk.Checkbutton(o4, text="Thumbnail", variable=self.easy_thumb).pack(side="left", padx=(16, 0))
+        ttk.Checkbutton(o4, text="3 Shorts", variable=self.extras_on).pack(side="left", padx=(16, 0))
         # same switches as the Render tab, kept in step both ways
         self.easy_thumb.trace_add("write", lambda *a: hasattr(self, "thumb_on") and
                                   self.thumb_on.get() != self.easy_thumb.get() and self.thumb_on.set(self.easy_thumb.get()))
@@ -461,7 +478,8 @@ class App(tk.Tk):
             v1, v2 = tts.LANGUAGE_VOICES.get(lang, (v1, v2))
         return {"minutes": int(self.easy_len.get().split()[0]), "duo": self.easy_fmt.get().startswith("Two"),
                 "voice": v1, "voice2": v2, "language": lang, "factcheck": self.fc_on.get(),
-                "thumb": self.easy_thumb.get(), "shorts": self.extras_on.get(), "upload": self.auto_up.get(), "review": self.review_on.get()}
+                "thumb": self.easy_thumb.get(), "shorts": self.extras_on.get(), "upload": self.auto_up.get(),
+                "review": self.review_on.get(), "check_slides": self.cs_on.get()}
 
     def make_video_job(self, text, opts, settings, step, prog, cancel):
         """Everything from a box of text to a finished (and optionally uploaded) video. Runs in a thread."""
@@ -489,9 +507,22 @@ class App(tk.Tk):
                                            language=opts["language"], factcheck=opts["factcheck"],
                                            photos=settings.get("real_pictures", True),
                                            lessons=settings.get("channel_lessons", "") if settings.get("use_lessons")
-                                           else "", review=self._review_outline if opts.get("review") else None)
+                                           else "", review=self._review_outline if opts.get("review") else None,
+                                           verify_numbers=settings.get("verify_numbers", True))
         folder = os.path.join(PROJECTS_DIR, slugify(proj["title"]))
         self.q.put(("call", lambda: self.set_project(proj, folder)))
+        if opts.get("check_slides"):
+            step("Check the slides — the video is made after you say so…")
+            from stickvid import storyboard
+            sheet, boxes, flagged = storyboard.make(proj, style_from(dict(DEFAULTS, **settings), proj), cancel=cancel)
+            answer = self._wait_for(lambda box, ev: self._storyboard_window(sheet, boxes, flagged, proj, box, ev))
+            if answer != "go":
+                self.q.put(("call", lambda: self.save_project(quiet=True)))
+                if answer == "edit":
+                    self.log("The script is in the Slides tab. Fix what you like, then press 🎬 Render video "
+                             "on the Render tab.")
+                raise Cancelled()
+            proj = self.project or proj  # any edits made while the storyboard was open
         step("Step 3 of 3 — drawing, animating, recording the voice and making the video…")
         res = render_project(proj, settings, folder, log=self.log,
                              progress=lambda f, m=None: prog(0.35 + 0.6 * f, m), cancel=cancel)
@@ -518,6 +549,104 @@ class App(tk.Tk):
             self.q.put(("call", self.refresh_slot_label))
         return youtube.upload_result(yt, proj, res, "private" if when else privacy, shorts=shorts, log=self.log,
                                      progress=progress, cancel=cancel, publish_at=when)
+
+    def _wait_for(self, show):
+        """From a worker thread: open a window on the main thread and wait for its answer."""
+        ev, box = threading.Event(), {}
+        self.q.put(("call", lambda: show(box, ev)))
+        while not ev.wait(0.25):
+            if self.cancel_flag.is_set():
+                return None
+        return box.get("result")
+
+    def open_storyboard(self):
+        if not self.project or not self.project.get("slides"):
+            messagebox.showinfo("Storyboard", "Make or open a project first.")
+            return
+        if self.sel is not None:
+            self.apply_slide(quiet=True)
+        self._collect_settings()
+        proj = self.project
+        style = style_from(dict(DEFAULTS, **self.s), proj)
+
+        def work():
+            from stickvid import storyboard
+            return storyboard.make(proj, style, progress=lambda f: self.progress(f, "Drawing the storyboard…"),
+                                   cancel=self.cancel_flag.is_set)
+        self.run_bg("Drawing the storyboard", work,
+                    lambda r: r and self._storyboard_window(r[0], r[1], r[2], proj, None, None))
+
+    def _storyboard_window(self, sheet, boxes, flagged, proj, box, ev):
+        """Every slide on one sheet. Click a slide to open it in the Slides tab.
+        With box/ev it's an approval step: the answer goes in box["result"] ("go", "edit" or None)."""
+        win = tk.Toplevel(self)
+        win.title(f"Storyboard — {proj.get('title', '')}")
+        win.geometry(self._scaled(1180, 760))
+        n = len(proj.get("slides") or [])
+        head = ttk.Frame(win, padding=(14, 12, 14, 6))
+        head.pack(fill="x")
+        mins = sum(len((s.get("narration") or "").split()) for s in proj.get("slides") or []) / 150
+        ttk.Label(head, text=f"{n} slides  ·  about {mins:.0f} min", style="H.TLabel").pack(side="left")
+        ttk.Label(head, text=(f"   ⚠ {flagged} slide(s) flagged in orange" if flagged else "   ✓ nothing flagged")
+                  + "   ·   click a slide to open it", foreground=theme.MUTED).pack(side="left")
+        outer = ttk.Frame(win)
+        outer.pack(fill="both", expand=True, padx=14)
+        cv = tk.Canvas(outer, highlightthickness=0, background="#e9ebf1")
+        sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        state = {"scale": 1.0, "w": 0}
+
+        def redraw(e=None):
+            w = max(300, cv.winfo_width())
+            if abs(w - state["w"]) < 4:
+                return
+            state["w"] = w
+            k = w / sheet.width
+            state["scale"] = k
+            img = sheet.resize((w, max(1, int(sheet.height * k))), Image.LANCZOS)
+            state["img"] = ImageTk.PhotoImage(img)
+            cv.delete("all")
+            cv.create_image(0, 0, image=state["img"], anchor="nw")
+            cv.configure(scrollregion=(0, 0, img.width, img.height))
+        cv.bind("<Configure>", redraw)
+
+        def click(e):
+            x, y = cv.canvasx(e.x) / state["scale"], cv.canvasy(e.y) / state["scale"]
+            for i, (x0, y0, x1, y1) in boxes:
+                if x0 <= x <= x1 and y0 <= y <= y1:
+                    if self.project is proj or self.project == proj:
+                        self.nb.select(self.tab_slides)
+                        self.slide_list.selection_clear(0, "end")
+                        self.slide_list.selection_set(i)
+                        self.slide_list.see(i)
+                        self.select_slide(i)
+                    break
+        cv.bind("<Button-1>", click)
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(int(-e.delta / 120), "units"))
+        bar = ttk.Frame(win, padding=14)
+        bar.pack(fill="x")
+
+        def finish(result):
+            if result == "go" and self.sel is not None and self.project is proj:
+                self.apply_slide(quiet=True)  # keep an edit made while the storyboard was open
+            if box is not None:
+                box["result"] = result
+            win.destroy()
+            if ev is not None:
+                ev.set()
+        if ev is not None:
+            win.protocol("WM_DELETE_WINDOW", lambda: finish(None))
+            ttk.Button(bar, text="🎬  Looks good — make the video", style="Accent.TButton",
+                       command=lambda: finish("go")).pack(side="right")
+            ttk.Button(bar, text="✎  Stop here and edit the slides", command=lambda: finish("edit")).pack(
+                side="right", padx=8)
+            ttk.Button(bar, text="Cancel", command=lambda: finish(None)).pack(side="left")
+        else:
+            ttk.Button(bar, text="Close", command=win.destroy).pack(side="right")
+            ttk.Button(bar, text="⟳ Redraw", command=lambda: (win.destroy(), self.open_storyboard())).pack(
+                side="right", padx=8)
 
     def _review_outline(self, outline):
         """Called from the writing thread: show the outline, wait for the user's edits."""
@@ -920,7 +1049,8 @@ class App(tk.Tk):
                                                    factcheck=fc, photos=self.s.get("real_pictures", True),
                                                    lessons=self.s.get("channel_lessons", "")
                                                    if self.s.get("use_lessons") else "",
-                                                   review=self._review_outline if review else None)
+                                                   review=self._review_outline if review else None,
+                                                   verify_numbers=self.s.get("verify_numbers", True))
 
         def done(proj):
             if not proj:
@@ -1502,7 +1632,8 @@ class App(tk.Tk):
         a.pack(fill="x")
         self.music_var = tk.StringVar(value=self.s.get("music_path", ""))
         self.music_vol = tk.DoubleVar(value=self.s.get("music_volume", 0.1))
-        self.burn_on = tk.BooleanVar(value=self.s.get("burn_subtitles", False))
+        if not hasattr(self, "burn_on"):
+            self.burn_on = tk.BooleanVar(value=self.s.get("burn_subtitles", False))
         self.norm_on = tk.BooleanVar(value=self.s.get("normalize_audio", True))
         self.enc_var = tk.StringVar(value=self.s.get("encoder", "auto"))
         ttk.Label(a, text="Background music").grid(row=0, column=0, sticky="w")
@@ -1854,7 +1985,7 @@ class App(tk.Tk):
         if not any(it.get("status") == "waiting" for it in self.batch_items):
             messagebox.showinfo("Batch", "Add some topics or links to the queue first.")
             return
-        opts = dict(self.easy_options(), review=False)  # batch runs unattended
+        opts = dict(self.easy_options(), review=False, check_slides=False)  # batch runs unattended
         self._collect_settings()
         self.save_settings()
         settings = copy.deepcopy(self.s)
@@ -2176,6 +2307,8 @@ class App(tk.Tk):
             s["tts_speed"] = round(float(self.speed_var.get()), 2)
             s["pause_after"] = float(self.pause_var.get())
             s["smart_reading"] = bool(self.smart_var.get())
+        if hasattr(self, "vn_on"):
+            s.update(verify_numbers=self.vn_on.get(), animate_charts=self.ac_on.get(), check_slides=self.cs_on.get())
             s["voice_filter"] = self.voice_filter.get()
             s["device"] = self.device_var.get()
             s["clone_sample"] = self.clone_var.get()
