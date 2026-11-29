@@ -1,0 +1,1094 @@
+"""Stick Explainer — long informational videos with stick figure slides.
+
+Topic -> Ollama script -> stick figure slides -> natural narration -> MP4 + subtitles + chapters.
+"""
+import copy
+import json
+import os
+import queue
+import subprocess
+import sys
+import tempfile
+import threading
+import traceback
+import webbrowser
+import tkinter as tk
+from tkinter import ttk, filedialog, messagebox, colorchooser
+
+from PIL import Image, ImageTk
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, APP_DIR)
+
+from stickvid import script_gen, sources, tts, updater  # noqa: E402
+from stickvid.pipeline import DEFAULTS, render_project, slugify, Cancelled, fmt_ts  # noqa: E402
+from stickvid.slide import render_slide, THEMES  # noqa: E402
+from stickvid.fonts import family_names  # noqa: E402
+from stickvid.stickfig import POSES, PROPS, EXPRESSIONS  # noqa: E402
+
+SETTINGS_FILE = os.path.join(APP_DIR, "settings.json")
+PROJECTS_DIR = os.path.join(APP_DIR, "projects")
+APP_DEFAULTS = dict(DEFAULTS)
+APP_DEFAULTS.update({
+    "ollama_url": "http://localhost:11434", "ollama_model": "", "minutes": 10, "audience": "curious adults",
+    "tone": "friendly, clear, a little funny", "github_repo": "kefirman9000/stick-explainer",
+    "github_branch": "main", "last_project": "", "check_updates_on_start": True,
+})
+TONES = ["friendly, clear, a little funny", "calm and authoritative documentary", "energetic YouTuber",
+         "serious and academic", "storytelling, suspenseful", "simple, for kids"]
+SCENE_HELP = (f"Poses: {', '.join(POSES)}\nExpressions: {', '.join(EXPRESSIONS)}\n"
+              f"Props: board, text, sign, {', '.join(sorted(PROPS))}\n"
+              "Positions: far_left, left, center_left, center, center_right, right, far_right\n"
+              "Figure extras: holding, above, say, think, facing (left/right)")
+
+
+def load_settings():
+    s = copy.deepcopy(APP_DEFAULTS)
+    try:
+        with open(SETTINGS_FILE, encoding="utf-8") as f:
+            s.update(json.load(f))
+    except Exception:
+        pass
+    return s
+
+
+def play_wav(path):
+    if sys.platform == "win32":
+        import winsound
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+    elif sys.platform == "darwin":
+        subprocess.Popen(["afplay", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
+def open_path(path):
+    if sys.platform == "win32":
+        os.startfile(path)  # noqa
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", path])
+    else:
+        subprocess.Popen(["xdg-open", path])
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Stick Explainer")
+        self.geometry("1280x820")
+        self.minsize(1050, 700)
+        self.s = load_settings()
+        self.project = None
+        self.project_dir = None
+        self.sel = None
+        self.q = queue.Queue()
+        self.busy = False
+        self.cancel_flag = threading.Event()
+        self._preview_img = None
+        self.voice_map = {}  # label -> id
+
+        style = ttk.Style(self)
+        try:
+            style.theme_use("vista" if sys.platform == "win32" else "clam")
+        except tk.TclError:
+            pass
+        style.configure("Big.TButton", font=("Segoe UI", 11, "bold"), padding=8)
+        style.configure("H.TLabel", font=("Segoe UI", 11, "bold"))
+
+        self._build_toolbar()
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        self._build_script_tab()
+        self._build_slides_tab()
+        self._build_voice_tab()
+        self._build_look_tab()
+        self._build_render_tab()
+        self.status = tk.StringVar(value="Ready")
+        bar = ttk.Frame(self)
+        bar.pack(fill="x", padx=8, pady=(0, 6))
+        self.pbar = ttk.Progressbar(bar, length=260, mode="determinate", maximum=1000)
+        self.pbar.pack(side="right")
+        ttk.Label(bar, textvariable=self.status).pack(side="left")
+
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.after(100, self._poll)
+        if self.s.get("last_project") and os.path.isfile(self.s["last_project"]):
+            try:
+                self.load_project(self.s["last_project"])
+            except Exception:
+                pass
+        if self.s.get("check_updates_on_start"):
+            self.after(1500, lambda: self.check_updates(quiet=True))
+        self.after(400, self.refresh_models)
+
+    # ------------------------------------------------------------ helpers
+    def save_settings(self):
+        self._collect_settings()
+        try:
+            with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.s, f, indent=2)
+        except OSError as e:
+            self.log(f"Couldn't save settings: {e}")
+
+    def log(self, msg):
+        self.q.put(("log", str(msg)))
+
+    def progress(self, frac, msg=None):
+        self.q.put(("progress", (frac, msg)))
+
+    def run_bg(self, label, fn, done=None, quiet=False):
+        if self.busy:
+            if quiet:
+                return
+            messagebox.showinfo("Busy", "Something is already running. Stop it first or wait.")
+            return
+        self.busy = True
+        self.cancel_flag.clear()
+        self.status.set(label + "…")
+        self.pbar["value"] = 0
+
+        def work():
+            try:
+                res = fn()
+                self.q.put(("done", (done, res)))
+            except Cancelled:
+                self.q.put(("log", "Stopped."))
+                self.q.put(("done", (None, None)))
+            except Exception as e:
+                if "Cancelled" in str(e):
+                    self.q.put(("log", "Stopped."))
+                else:
+                    self.q.put(("log", "ERROR: " + str(e)))
+                    self.q.put(("log", traceback.format_exc(limit=3)))
+                    self.q.put(("error", str(e)))
+                self.q.put(("done", (None, None)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _poll(self):
+        try:
+            while True:
+                kind, val = self.q.get_nowait()
+                if kind == "log":
+                    self.logbox.configure(state="normal")
+                    self.logbox.insert("end", val + "\n")
+                    self.logbox.see("end")
+                    self.logbox.configure(state="disabled")
+                    self.status.set(val.splitlines()[0][:120] if val else "")
+                elif kind == "progress":
+                    frac, msg = val
+                    self.pbar["value"] = int(max(0, min(1, frac)) * 1000)
+                    if msg:
+                        self.status.set(msg)
+                elif kind == "error":
+                    messagebox.showerror("Stick Explainer", val[:800])
+                elif kind == "done":
+                    self.busy = False
+                    cb, res = val
+                    if cb:
+                        cb(res)
+                    if self.status.get().endswith("…"):
+                        self.status.set("Ready")
+                elif kind == "call":
+                    val()
+        except queue.Empty:
+            pass
+        self.after(100, self._poll)
+
+    def stop(self):
+        self.cancel_flag.set()
+        self.log("Stopping after the current step…")
+
+    def on_close(self):
+        self.save_settings()
+        if self.project:
+            self.save_project(quiet=True)
+        self.destroy()
+
+    def _build_toolbar(self):
+        tb = ttk.Frame(self)
+        tb.pack(fill="x", padx=8, pady=6)
+        ttk.Button(tb, text="New", command=self.new_project).pack(side="left")
+        ttk.Button(tb, text="Open…", command=self.open_project).pack(side="left", padx=4)
+        ttk.Button(tb, text="Save", command=self.save_project).pack(side="left")
+        ttk.Button(tb, text="Load sample", command=self.load_sample).pack(side="left", padx=4)
+        self.title_var = tk.StringVar(value="(no project)")
+        ttk.Label(tb, textvariable=self.title_var, style="H.TLabel").pack(side="left", padx=16)
+        ttk.Button(tb, text="⟳ Update", command=self.check_updates).pack(side="right")
+        ver = updater.local_version().get("commit", "")[:7]
+        ttk.Label(tb, text=f"v {ver or 'dev'}", foreground="#888").pack(side="right", padx=8)
+
+    # ------------------------------------------------------------ tab 1: script
+    def _build_script_tab(self):
+        f = ttk.Frame(self.nb, padding=10)
+        self.nb.add(f, text="1  Script")
+        self.mode = tk.StringVar(value="topic")
+        top = ttk.Frame(f)
+        top.pack(fill="x")
+        ttk.Label(top, text="Make the video from:", style="H.TLabel").pack(side="left", padx=(0, 10))
+        for val, txt in [("topic", "A topic"), ("link", "Wikipedia link / web page"),
+                         ("paste", "A pasted article (e.g. a whole Wikipedia page)"),
+                         ("own", "My own script, read as written")]:
+            ttk.Radiobutton(top, text=txt, variable=self.mode, value=val, command=self._mode_changed).pack(
+                side="left", padx=6)
+
+        self.src_area = ttk.Frame(f)
+        self.src_area.pack(fill="both", expand=True, pady=8)
+
+        # -- topic + ideas
+        self.topic_frame = ttk.Frame(self.src_area)
+        tf = ttk.Frame(self.topic_frame)
+        tf.pack(fill="x")
+        ttk.Label(tf, text="Topic").pack(side="left")
+        self.topic_var = tk.StringVar()
+        ttk.Entry(tf, textvariable=self.topic_var, width=90).pack(side="left", padx=8, fill="x", expand=True)
+        ideas = ttk.LabelFrame(self.topic_frame, text="Need an idea?", padding=8)
+        ideas.pack(fill="both", expand=True, pady=(8, 0))
+        ir = ttk.Frame(ideas)
+        ir.pack(fill="x")
+        ttk.Label(ir, text="Niche / subject (optional)").pack(side="left")
+        self.niche_var = tk.StringVar(value=self.s.get("niche", ""))
+        ttk.Entry(ir, textvariable=self.niche_var, width=34).pack(side="left", padx=6)
+        ttk.Button(ir, text="💡 Suggest topics (Ollama)", command=self.suggest_topics).pack(side="left", padx=4)
+        ttk.Button(ir, text="📈 Wikipedia most-read today", command=self.wiki_trending).pack(side="left", padx=4)
+        ttk.Label(ir, text="Double-click an idea to use it", foreground="#666").pack(side="right")
+        lf = ttk.Frame(ideas)
+        lf.pack(fill="both", expand=True, pady=(6, 0))
+        self.idea_list = tk.Listbox(lf, height=9, activestyle="none", font=("Segoe UI", 9))
+        isb = ttk.Scrollbar(lf, orient="vertical", command=self.idea_list.yview)
+        self.idea_list.configure(yscrollcommand=isb.set)
+        self.idea_list.pack(side="left", fill="both", expand=True)
+        isb.pack(side="left", fill="y")
+        self.idea_list.bind("<Double-Button-1>", lambda e: self.use_idea())
+        self.ideas = []
+
+        # -- link
+        self.link_frame = ttk.Frame(self.src_area)
+        lr = ttk.Frame(self.link_frame)
+        lr.pack(fill="x")
+        ttk.Label(lr, text="Link").pack(side="left")
+        self.link_var = tk.StringVar()
+        ttk.Entry(lr, textvariable=self.link_var, width=90).pack(side="left", padx=8, fill="x", expand=True)
+        ttk.Button(lr, text="Load", command=self.load_link).pack(side="left")
+        ttk.Label(self.link_frame, text="Wikipedia links (any language) load cleanly through Wikipedia's API. "
+                                        "Other pages are read as plain text.", foreground="#666").pack(anchor="w",
+                                                                                                       pady=4)
+        self.link_info = tk.StringVar(value="")
+        ttk.Label(self.link_frame, textvariable=self.link_info, style="H.TLabel").pack(anchor="w", pady=4)
+        ttk.Label(self.link_frame, text="Focus (optional) — e.g. 'only the history part', 'for kids'").pack(
+            anchor="w", pady=(8, 0))
+        self.focus_var = tk.StringVar()
+        ttk.Entry(self.link_frame, textvariable=self.focus_var, width=90).pack(anchor="w")
+
+        # -- pasted article / own script share a text box
+        self.paste_frame = ttk.Frame(self.src_area)
+        pr = ttk.Frame(self.paste_frame)
+        pr.pack(fill="x")
+        ttk.Label(pr, text="Title").pack(side="left")
+        self.own_title = tk.StringVar()
+        ttk.Entry(pr, textvariable=self.own_title, width=60).pack(side="left", padx=8)
+        self.own_llm = tk.BooleanVar(value=True)
+        self.own_llm_cb = ttk.Checkbutton(pr, text="Let Ollama design the stick figure scenes",
+                                          variable=self.own_llm)
+        self.paste_hint = tk.StringVar()
+        ttk.Label(self.paste_frame, textvariable=self.paste_hint, foreground="#666").pack(anchor="w", pady=4)
+        self.own_text = tk.Text(self.paste_frame, height=12, wrap="word", font=("Segoe UI", 10), undo=True)
+        self.own_text.pack(fill="both", expand=True)
+
+        # -- shared options
+        o = ttk.LabelFrame(f, text="Video", padding=8)
+        o.pack(fill="x")
+        self.min_var = tk.IntVar(value=int(self.s["minutes"]))
+        self.aud_var = tk.StringVar(value=self.s["audience"])
+        self.tone_var = tk.StringVar(value=self.s["tone"])
+        self.extra_var = tk.StringVar()
+        self.fmt_var = tk.StringVar(value=script_gen.FORMATS.get(self.s.get("format", "narrator")))
+        self.host_vars = [tk.StringVar(value=n) for n in self.s.get("hosts", ["Narrator", "Sam", "Riley"])]
+        ttk.Label(o, text="Length (min)").grid(row=0, column=0, sticky="w")
+        ttk.Spinbox(o, from_=1, to=120, textvariable=self.min_var, width=6).grid(row=0, column=1, sticky="w",
+                                                                                 padx=6)
+        ttk.Label(o, text="Format").grid(row=0, column=2, sticky="w", padx=(16, 0))
+        ttk.Combobox(o, textvariable=self.fmt_var, values=list(script_gen.FORMATS.values()), state="readonly",
+                     width=24).grid(row=0, column=3, sticky="w", padx=6)
+        ttk.Label(o, text="Host names").grid(row=0, column=4, sticky="w", padx=(16, 0))
+        hf = ttk.Frame(o)
+        hf.grid(row=0, column=5, sticky="w")
+        for v in self.host_vars:
+            ttk.Entry(hf, textvariable=v, width=11).pack(side="left", padx=2)
+        ttk.Label(o, text="Audience").grid(row=1, column=0, sticky="w", pady=4)
+        ttk.Entry(o, textvariable=self.aud_var, width=30).grid(row=1, column=1, columnspan=2, sticky="w", padx=6)
+        ttk.Label(o, text="Tone").grid(row=1, column=2, sticky="e", padx=(16, 0))
+        ttk.Combobox(o, textvariable=self.tone_var, values=TONES, width=30).grid(row=1, column=3, columnspan=2,
+                                                                                 sticky="w", padx=6)
+        ttk.Label(o, text="Extra instructions").grid(row=2, column=0, sticky="w")
+        ttk.Entry(o, textvariable=self.extra_var, width=100).grid(row=2, column=1, columnspan=5, sticky="w",
+                                                                  padx=6, pady=4)
+        ttk.Label(o, text="Each host gets their own voice in the Voice tab.", foreground="#666").grid(
+            row=3, column=1, columnspan=5, sticky="w", padx=6)
+
+        mf = ttk.Frame(f)
+        mf.pack(fill="x", pady=(8, 0))
+        ttk.Label(mf, text="Ollama model").pack(side="left")
+        self.model_var = tk.StringVar(value=self.s.get("ollama_model", ""))
+        self.model_box = ttk.Combobox(mf, textvariable=self.model_var, width=30)
+        self.model_box.pack(side="left", padx=6)
+        ttk.Button(mf, text="Refresh", command=self.refresh_models).pack(side="left")
+        ttk.Label(mf, text="URL").pack(side="left", padx=(12, 4))
+        self.ollama_url = tk.StringVar(value=self.s["ollama_url"])
+        ttk.Entry(mf, textvariable=self.ollama_url, width=26).pack(side="left")
+        ttk.Button(mf, text="Stop", command=self.stop).pack(side="right")
+        ttk.Button(mf, text="✎  Write script", style="Big.TButton", command=self.generate).pack(side="right",
+                                                                                               padx=8)
+        self.source = None
+        self._mode_changed()
+
+    def _mode_changed(self):
+        for w in (self.topic_frame, self.link_frame, self.paste_frame):
+            w.pack_forget()
+        m = self.mode.get()
+        if m == "topic":
+            self.topic_frame.pack(fill="both", expand=True)
+        elif m == "link":
+            self.link_frame.pack(fill="both", expand=True)
+        else:
+            self.paste_frame.pack(fill="both", expand=True)
+            if m == "own":
+                self.own_llm_cb.pack(side="left", padx=8)
+                self.paste_hint.set("Your words are read exactly as written. Blank lines split paragraphs. "
+                                    "For a conversation, write lines like  Sam: Wait, really?")
+            else:
+                self.own_llm_cb.pack_forget()
+                self.paste_hint.set("Paste a whole article (copy a Wikipedia page with Ctrl+A, Ctrl+C). Ollama "
+                                    "turns it into a script of the length you choose, using only its facts.")
+
+    def _llm(self):
+        model = self.model_var.get().strip()
+        if not model:
+            raise RuntimeError("Pick an Ollama model first (press Refresh; is Ollama running?).")
+        return script_gen.Ollama(self.ollama_url.get().strip(), model)
+
+    def refresh_models(self):
+        def safe():
+            try:
+                return script_gen.Ollama(self.ollama_url.get().strip()).list_models()
+            except Exception as e:
+                self.log(f"Ollama not reachable at {self.ollama_url.get()} ({e.__class__.__name__}). "
+                         "Start Ollama, then press Refresh.")
+                return None
+
+        def done(models):
+            if models is None:
+                return
+            self.model_box["values"] = models
+            if models and self.model_var.get() not in models:
+                pref = [m for m in models if any(k in m for k in ("qwen", "llama3", "gemma", "mistral"))]
+                self.model_var.set((pref or models)[0])
+            self.log(f"Ollama: {len(models)} models found")
+        self.run_bg("Checking Ollama", safe, done, quiet=True)
+
+    # ideas
+    def _show_ideas(self, ideas, append=False):
+        if not append:
+            self.ideas = []
+            self.idea_list.delete(0, "end")
+        for it in ideas:
+            self.ideas.append(it)
+            tag = "📈 " if it.get("url") else "💡 "
+            self.idea_list.insert("end", f"{tag}{it['title']}  —  {it.get('hook', '')}")
+
+    def suggest_topics(self):
+        niche = self.niche_var.get().strip()
+        avoid = [i["title"] for i in self.ideas if not i.get("url")][-24:]
+
+        def work():
+            return script_gen.suggest_topics(self._llm(), niche, 12, avoid, log=self.log,
+                                             cancel=self.cancel_flag.is_set)
+        self.run_bg("Brainstorming topics", work, lambda r: r and self._show_ideas(r, append=bool(avoid)))
+
+    def wiki_trending(self):
+        self.run_bg("Loading Wikipedia most-read", lambda: sources.wikipedia_trending(),
+                    lambda r: r and self._show_ideas(r))
+
+    def use_idea(self):
+        cur = self.idea_list.curselection()
+        if not cur:
+            return
+        it = self.ideas[cur[0]]
+        if it.get("url"):
+            self.mode.set("link")
+            self.link_var.set(it["url"])
+            self._mode_changed()
+            self.load_link()
+        else:
+            self.topic_var.set(it["title"])
+
+    def load_link(self):
+        url = self.link_var.get().strip()
+        if not url:
+            return
+
+        def done(src):
+            if src:
+                self.source = src
+                self.link_info.set(f"✓ {src['title']} — {len(src['sections'])} sections, "
+                                   f"{sources.source_words(src):,} words")
+        self.run_bg("Loading page", lambda: sources.load_source(url), done)
+
+    def _hosts(self):
+        fmt = {v: k for k, v in script_gen.FORMATS.items()}.get(self.fmt_var.get(), "narrator")
+        names = [v.get().strip() for v in self.host_vars]
+        defaults = ["Narrator", "Sam", "Riley"]
+        names = [n or defaults[i] for i, n in enumerate(names)]
+        return fmt, names
+
+    def generate(self):
+        cancel = self.cancel_flag.is_set
+        mode = self.mode.get()
+        minutes = max(1, int(self.min_var.get() or 10))
+        fmt, hosts = self._hosts()
+        aud, tone, extra = self.aud_var.get(), self.tone_var.get(), self.extra_var.get()
+        if mode == "own":
+            text = self.own_text.get("1.0", "end").strip()
+            if not text:
+                messagebox.showinfo("Script", "Paste your script first.")
+                return
+            title = self.own_title.get().strip() or "My video"
+            use = self.own_llm.get()
+
+            def work():
+                llm = self._llm() if use else None
+                return script_gen.project_from_text(llm, text, title, log=self.log, cancel=cancel, use_llm=use)
+        else:
+            topic, url, text = self.topic_var.get().strip(), self.link_var.get().strip(), ""
+            if mode == "topic" and not topic:
+                messagebox.showinfo("Topic", "Type a topic, or pick one from the ideas list.")
+                return
+            if mode == "link" and not url:
+                messagebox.showinfo("Link", "Paste a Wikipedia link or a web page address.")
+                return
+            if mode == "paste":
+                text = self.own_text.get("1.0", "end").strip()
+                if not text:
+                    messagebox.showinfo("Article", "Paste the article text first.")
+                    return
+            focus = self.focus_var.get().strip()
+            loaded = self.source if (mode == "link" and self.source and
+                                     (self.source.get("url") or "").split("#")[0] in (url, url.split("#")[0])) \
+                else None
+
+            def work():
+                src = None
+                if mode == "link":
+                    src = loaded or sources.load_source(url)
+                elif mode == "paste":
+                    src = sources.from_pasted(text, self.own_title.get().strip())
+                ex = "; ".join(x for x in (extra, ("Focus: " + focus) if focus and mode == "link" else "") if x)
+                t = topic if mode == "topic" else (self.own_title.get().strip() if mode == "paste" else "")
+                return script_gen.generate_project(self._llm(), t or (src["title"] if src else topic), minutes,
+                                                   aud, tone, ex, log=self.log,
+                                                   progress=lambda p: self.progress(p, None), cancel=cancel,
+                                                   source=src, fmt=fmt, speakers=hosts)
+
+        def done(proj):
+            if not proj:
+                return
+            self.set_project(proj, os.path.join(PROJECTS_DIR, slugify(proj["title"])))
+            self.save_project(quiet=True)
+            self.nb.select(1)
+
+        self.save_settings()
+        self.run_bg("Writing script", work, done)
+
+    # ------------------------------------------------------------ tab 2: slides
+    def _build_slides_tab(self):
+        f = ttk.Frame(self.nb, padding=8)
+        self.nb.add(f, text="2  Slides")
+        left = ttk.Frame(f)
+        left.pack(side="left", fill="y")
+        self.slide_list = tk.Listbox(left, width=46, activestyle="none", font=("Segoe UI", 9),
+                                     exportselection=False)
+        sb = ttk.Scrollbar(left, orient="vertical", command=self.slide_list.yview)
+        self.slide_list.configure(yscrollcommand=sb.set)
+        self.slide_list.pack(side="left", fill="y", expand=True)
+        sb.pack(side="left", fill="y")
+        self.slide_list.bind("<<ListboxSelect>>", lambda e: self.select_slide())
+        btns = ttk.Frame(f)
+        btns.pack(side="left", fill="y", padx=4)
+        for txt, cmd in [("＋", self.add_slide), ("⧉", self.dup_slide), ("▲", lambda: self.move_slide(-1)),
+                         ("▼", lambda: self.move_slide(1)), ("✕", self.del_slide)]:
+            ttk.Button(btns, text=txt, width=3, command=cmd).pack(pady=2)
+
+        right = ttk.Frame(f)
+        right.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        self.canvas = tk.Label(right, background="#ddd", width=640, height=360)
+        self.canvas.pack(anchor="w")
+        info = ttk.Frame(right)
+        info.pack(fill="x", pady=4)
+        self.slide_info = tk.StringVar()
+        ttk.Label(info, textvariable=self.slide_info, foreground="#555").pack(side="left")
+        ttk.Button(info, text="▶ Hear this slide", command=self.hear_slide).pack(side="right")
+        ttk.Button(info, text="Preview", command=self.preview_slide).pack(side="right", padx=4)
+        ttk.Button(info, text="Apply changes", command=self.apply_slide).pack(side="right")
+
+        ed = ttk.Frame(right)
+        ed.pack(fill="both", expand=True)
+        r0 = ttk.Frame(ed)
+        r0.pack(fill="x")
+        ttk.Label(r0, text="Caption").pack(side="left")
+        self.cap_var = tk.StringVar()
+        ttk.Entry(r0, textvariable=self.cap_var, width=50).pack(side="left", padx=6)
+        ttk.Label(r0, text="Section").pack(side="left", padx=(10, 0))
+        self.sec_var = tk.StringVar()
+        ttk.Entry(r0, textvariable=self.sec_var, width=28).pack(side="left", padx=6)
+        ttk.Label(r0, text="Speaker").pack(side="left", padx=(10, 0))
+        self.spk_var = tk.StringVar()
+        self.spk_box = ttk.Combobox(r0, textvariable=self.spk_var, width=12)
+        self.spk_box.pack(side="left", padx=6)
+        self.comfy_slide = tk.BooleanVar()
+        ttk.Checkbutton(r0, text="Use ComfyUI for this slide", variable=self.comfy_slide).pack(side="left")
+        ttk.Label(ed, text="Narration").pack(anchor="w", pady=(6, 0))
+        self.narr = tk.Text(ed, height=4, wrap="word", font=("Segoe UI", 10))
+        self.narr.pack(fill="x")
+        sc = ttk.Frame(ed)
+        sc.pack(fill="both", expand=True, pady=(6, 0))
+        ttk.Label(sc, text="Scene (figures and props, JSON)").pack(anchor="w")
+        self.scene = tk.Text(sc, height=8, wrap="none", font=("Consolas", 9))
+        self.scene.pack(side="left", fill="both", expand=True)
+        ttk.Label(sc, text=SCENE_HELP, foreground="#666", wraplength=330, justify="left",
+                  font=("Segoe UI", 8)).pack(side="left", padx=8, anchor="n")
+
+    def refresh_list(self):
+        self.slide_list.delete(0, "end")
+        if not self.project:
+            return
+        t = 0.0
+        for i, s in enumerate(self.project["slides"]):
+            sec = (s.get("section") or "")[:16]
+            spk = f"{s['speaker'][:8]}: " if len(self.project.get("speakers") or []) > 1 and s.get("speaker") else ""
+            self.slide_list.insert("end", f"{i + 1:03d}  {fmt_ts(t)}  [{sec}] {spk}{s.get('caption', '')}")
+            t += script_gen.word_count(s["narration"]) / script_gen.WORDS_PER_MIN * 60
+        words = sum(script_gen.word_count(s["narration"]) for s in self.project["slides"])
+        self.title_var.set(f"{self.project.get('title', '')}  —  {len(self.project['slides'])} slides, "
+                           f"~{words / script_gen.WORDS_PER_MIN:.1f} min")
+
+    def select_slide(self, idx=None):
+        if idx is None:
+            cur = self.slide_list.curselection()
+            if not cur:
+                return
+            idx = cur[0]
+        if self.sel is not None and self.sel != idx:
+            self.apply_slide(quiet=True)
+        self.sel = idx
+        s = self.project["slides"][idx]
+        self.cap_var.set(s.get("caption", ""))
+        self.sec_var.set(s.get("section", ""))
+        self.spk_box["values"] = self.project.get("speakers") or []
+        self.spk_var.set(s.get("speaker", ""))
+        self.comfy_slide.set(s.get("visual") == "comfy")
+        self.narr.delete("1.0", "end")
+        self.narr.insert("1.0", s.get("narration", ""))
+        self.scene.delete("1.0", "end")
+        scene = {"figures": s.get("figures", []), "props": s.get("props", [])}
+        if s.get("image_prompt"):
+            scene["image_prompt"] = s["image_prompt"]
+        self.scene.insert("1.0", json.dumps(scene, indent=1, ensure_ascii=False))
+        self.slide_info.set(f"Slide {idx + 1} · {script_gen.word_count(s['narration'])} words")
+        self.preview_slide()
+
+    def apply_slide(self, quiet=False):
+        if self.sel is None or not self.project:
+            return
+        s = self.project["slides"][self.sel]
+        try:
+            scene = json.loads(self.scene.get("1.0", "end") or "{}")
+        except json.JSONDecodeError as e:
+            if not quiet:
+                messagebox.showerror("Scene", f"The scene isn't valid JSON:\n{e}")
+            return
+        s["caption"] = self.cap_var.get().strip()
+        s["section"] = self.sec_var.get().strip()
+        spk = self.spk_var.get().strip()
+        if spk:
+            s["speaker"] = spk
+            if spk not in self.project.setdefault("speakers", []):
+                self.project["speakers"].append(spk)
+        else:
+            s.pop("speaker", None)
+        s["narration"] = " ".join(self.narr.get("1.0", "end").split())
+        s["figures"] = scene.get("figures", [])
+        s["props"] = scene.get("props", [])
+        s["image_prompt"] = scene.get("image_prompt", s.get("image_prompt", ""))
+        if self.comfy_slide.get():
+            s["visual"] = "comfy"
+        else:
+            s.pop("visual", None)
+        if not quiet:
+            i = self.sel
+            self.refresh_list()
+            self.slide_list.selection_set(i)
+            self.preview_slide()
+
+    def preview_slide(self):
+        if self.sel is None or not self.project:
+            return
+        s = dict(self.project["slides"][self.sel])
+        try:
+            sc = json.loads(self.scene.get("1.0", "end") or "{}")
+            s.update(figures=sc.get("figures", []), props=sc.get("props", []))
+        except json.JSONDecodeError:
+            pass
+        s["caption"] = self.cap_var.get()
+        s["section"] = self.sec_var.get()
+        self._collect_settings()
+        style = {k: self.s[k] for k in ("theme", "font", "accent", "show_captions", "show_section",
+                                        "ground_line", "wobble")}
+        img = render_slide(s, style).resize((640, 360), Image.LANCZOS)
+        self._preview_img = ImageTk.PhotoImage(img)
+        self.canvas.configure(image=self._preview_img, width=640, height=360)
+
+    def hear_slide(self):
+        if self.sel is None:
+            return
+        text = " ".join(self.narr.get("1.0", "end").split())
+        spk = self.spk_var.get().strip()
+        speakers = (self.project or {}).get("speakers") or []
+        i = speakers.index(spk) if spk in speakers else 0
+        self._collect_settings()
+        self._speak(text, [self.s["voice"], self.s.get("voice2"), self.s.get("voice3")][min(i, 2)])
+
+    def _speak(self, text, voice=None):
+        self._collect_settings()
+        settings = copy.deepcopy(self.s)
+        if voice:
+            settings["voice"] = voice
+        out = os.path.join(tempfile.gettempdir(), "stick_explainer_preview.wav")
+
+        def work():
+            tts.preview(settings, text, out, log=self.log)
+            return out
+        self.run_bg("Making voice preview", work, lambda p: p and play_wav(p))
+
+    def _blank_slide(self):
+        return {"section": self.sec_var.get() if self.sel is not None else "", "narration": "New slide.",
+                "caption": "New slide", "figures": [{"pose": "explain", "expression": "happy"}], "props": []}
+
+    def add_slide(self):
+        if not self.project:
+            self.new_project()
+        i = (self.sel + 1) if self.sel is not None else len(self.project["slides"])
+        self.project["slides"].insert(i, self._blank_slide())
+        self.refresh_list()
+        self.sel = None
+        self.slide_list.selection_set(i)
+        self.select_slide(i)
+
+    def dup_slide(self):
+        if self.sel is None:
+            return
+        self.apply_slide(quiet=True)
+        self.project["slides"].insert(self.sel + 1, copy.deepcopy(self.project["slides"][self.sel]))
+        self.refresh_list()
+
+    def move_slide(self, d):
+        if self.sel is None:
+            return
+        self.apply_slide(quiet=True)
+        i, j = self.sel, self.sel + d
+        sl = self.project["slides"]
+        if 0 <= j < len(sl):
+            sl[i], sl[j] = sl[j], sl[i]
+            self.refresh_list()
+            self.sel = j
+            self.slide_list.selection_set(j)
+            self.slide_list.see(j)
+
+    def del_slide(self):
+        if self.sel is None:
+            return
+        del self.project["slides"][self.sel]
+        self.sel = None
+        self.refresh_list()
+
+    # ------------------------------------------------------------ tab 3: voice
+    def _build_voice_tab(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="3  Voice")
+        v = ttk.LabelFrame(f, text="Narrator", padding=10)
+        v.pack(fill="x")
+        self.voice_labels = [tk.StringVar(), tk.StringVar(), tk.StringVar()]
+        self.voice_boxes = []
+        for k, txt in enumerate(["Host 1 / narrator voice", "Host 2 voice", "Host 3 voice"]):
+            ttk.Label(v, text=txt).grid(row=k, column=0, sticky="w")
+            box = ttk.Combobox(v, textvariable=self.voice_labels[k], width=60, state="readonly")
+            box.grid(row=k, column=1, sticky="w", padx=6, pady=3)
+            ttk.Button(v, text="▶ Hear it", command=lambda k=k: self.hear_voice(k)).grid(row=k, column=2,
+                                                                                        padx=4)
+            self.voice_boxes.append(box)
+        self.voice_label = self.voice_labels[0]
+        ttk.Label(v, text="Hosts 2 and 3 only speak in two- and three-host videos (or in your own "
+                          "'Name: line' scripts, in order of who speaks first).", foreground="#666").grid(
+            row=3, column=1, sticky="w", padx=6)
+        ttk.Label(v, text="Style").grid(row=4, column=0, sticky="w")
+        self.style_var = tk.StringVar()
+        self.style_names = {k: d["name"] for k, d in tts.STYLES.items()}
+        self.style_box = ttk.Combobox(v, textvariable=self.style_var, values=list(self.style_names.values()),
+                                      state="readonly", width=30)
+        self.style_box.grid(row=4, column=1, sticky="w", padx=6, pady=4)
+        self.style_var.set(self.style_names.get(self.s.get("voice_style", "natural"), "Natural"))
+        ttk.Label(v, text="Speed").grid(row=5, column=0, sticky="w")
+        self.speed_var = tk.DoubleVar(value=float(self.s.get("tts_speed", 1.0)))
+        sp = ttk.Frame(v)
+        sp.grid(row=5, column=1, sticky="w", padx=6)
+        ttk.Scale(sp, from_=0.75, to=1.5, variable=self.speed_var, length=240).pack(side="left")
+        self.speed_lbl = ttk.Label(sp, text="")
+        self.speed_lbl.pack(side="left", padx=6)
+        self.speed_var.trace_add("write", lambda *a: self.speed_lbl.configure(text=f"{self.speed_var.get():.2f}×"))
+        self.speed_lbl.configure(text=f"{self.speed_var.get():.2f}×")
+        ttk.Label(v, text="Pause between slides (s)").grid(row=6, column=0, sticky="w")
+        self.pause_var = tk.DoubleVar(value=float(self.s.get("pause_after", 0.45)))
+        ttk.Spinbox(v, from_=0, to=3, increment=0.05, textvariable=self.pause_var, width=6).grid(
+            row=6, column=1, sticky="w", padx=6, pady=4)
+        ttk.Label(v, text="Run voices on").grid(row=7, column=0, sticky="w")
+        self.device_var = tk.StringVar(value=self.s.get("device", "auto"))
+        ttk.Combobox(v, textvariable=self.device_var, values=["auto", "cuda", "cpu"], state="readonly",
+                     width=8).grid(row=7, column=1, sticky="w", padx=6, pady=4)
+
+        c = ttk.LabelFrame(f, text="Clone a voice (free, on this PC — run install_voice_clone.bat once)",
+                           padding=10)
+        c.pack(fill="x", pady=10)
+        self.clone_var = tk.StringVar(value=self.s.get("clone_sample", ""))
+        ttk.Entry(c, textvariable=self.clone_var, width=70).pack(side="left")
+        ttk.Button(c, text="Choose sample…", command=self.pick_clone).pack(side="left", padx=4)
+        ttk.Label(c, text="10-20 s of clean speech, no music", foreground="#666").pack(side="left", padx=8)
+
+        p = ttk.LabelFrame(f, text="Premium cloud voices (your own API keys; keys stay in settings.json on "
+                                   "this PC; you pay the provider)", padding=10)
+        p.pack(fill="x")
+        self.key_vars = {}
+        cloud = self.s.setdefault("cloud", {})
+        for i, (pid, info) in enumerate(tts.CLOUD.items()):
+            cfg = cloud.setdefault(pid, {})
+            ttk.Label(p, text=info["name"]).grid(row=i, column=0, sticky="w", pady=3)
+            kv = tk.StringVar(value=cfg.get("key", ""))
+            ttk.Entry(p, textvariable=kv, width=46, show="•").grid(row=i, column=1, padx=6)
+            self.key_vars[pid] = {"key": kv}
+            col = 2
+            if "region" in info["needs"]:
+                rv = tk.StringVar(value=cfg.get("region", "eastus"))
+                ttk.Label(p, text="region").grid(row=i, column=col)
+                ttk.Entry(p, textvariable=rv, width=10).grid(row=i, column=col + 1, padx=4)
+                self.key_vars[pid]["region"] = rv
+            ttk.Button(p, text="Get a key", command=lambda u=info["link"]: webbrowser.open(u)).grid(
+                row=i, column=4, padx=4)
+            ttk.Button(p, text="Load voices", command=lambda q=pid: self.load_cloud_voices(q)).grid(
+                row=i, column=5)
+        ttk.Label(p, text="OpenAI acting directions (optional, overrides the style)").grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.openai_style = tk.StringVar(value=self.s.get("openai_style", ""))
+        ttk.Entry(p, textvariable=self.openai_style, width=90).grid(row=6, column=0, columnspan=6, sticky="w")
+        self.cloud_voices = self.s.get("cloud_voice_cache", {})
+        self.rebuild_voice_list()
+
+    def rebuild_voice_list(self):
+        choices = [("silent", "Silent · preview timing only")]
+        choices += tts.local_voice_choices()
+        if self.clone_var.get():
+            choices.append((f"clone:{self.clone_var.get()}", f"Cloned · {os.path.basename(self.clone_var.get())}"
+                                                             " · Chatterbox"))
+        for pid in tts.CLOUD:
+            choices += [tuple(x) for x in self.cloud_voices.get(pid, [])]
+        self.voice_map = {label: vid for vid, label in choices}
+        labels = [label for _, label in choices]
+        for k, key, dflt in [(0, "voice", "kokoro:af_heart"), (1, "voice2", "kokoro:am_michael"),
+                             (2, "voice3", "kokoro:bf_emma")]:
+            self.voice_boxes[k]["values"] = labels
+            cur = self.s.get(key) or dflt
+            label = next((l for l, v in self.voice_map.items() if v == cur), None)
+            if label is None and cur.startswith("clone:"):
+                label = next((l for l, v in self.voice_map.items() if v.startswith("clone:")), None)
+            self.voice_labels[k].set(label or next(l for l, v in self.voice_map.items() if v == dflt))
+
+    def pick_clone(self):
+        p = filedialog.askopenfilename(filetypes=[("Audio", "*.wav *.mp3 *.flac"), ("All", "*.*")])
+        if p:
+            self.clone_var.set(p)
+            self.s["voice"] = "clone:" + p
+            self.rebuild_voice_list()
+
+    def load_cloud_voices(self, pid):
+        self._collect_settings()
+        settings = copy.deepcopy(self.s)
+
+        def work():
+            return tts.cloud_voice_choices(settings, pid)
+
+        def done(v):
+            if v is None:
+                return
+            self.cloud_voices[pid] = v
+            self.s["cloud_voice_cache"] = self.cloud_voices
+            self.rebuild_voice_list()
+            self.log(f"{tts.CLOUD[pid]['name']}: {len(v)} voices added to the list")
+        self.run_bg(f"Loading {tts.CLOUD[pid]['name']} voices", work, done)
+
+    def hear_voice(self, k=0):
+        label = self.voice_labels[k].get()
+        name = label.split(" · ")[0]
+        self._speak(f"Hi, I'm {name}. This is how I'll sound narrating your video, slide after slide.",
+                    self.voice_map.get(label))
+
+    # ------------------------------------------------------------ tab 4: look
+    def _build_look_tab(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="4  Look")
+        a = ttk.LabelFrame(f, text="Slides", padding=10)
+        a.pack(fill="x")
+        self.theme_var = tk.StringVar(value=self.s["theme"])
+        self.font_var = tk.StringVar(value=self.s["font"])
+        self.accent_var = tk.StringVar(value=self.s.get("accent") or "")
+        self.cap_on = tk.BooleanVar(value=self.s["show_captions"])
+        self.sec_on = tk.BooleanVar(value=self.s["show_section"])
+        self.ground_on = tk.BooleanVar(value=self.s["ground_line"])
+        self.wobble_var = tk.DoubleVar(value=self.s["wobble"])
+        ttk.Label(a, text="Theme").grid(row=0, column=0, sticky="w")
+        ttk.Combobox(a, textvariable=self.theme_var, values=list(THEMES), state="readonly", width=16).grid(
+            row=0, column=1, sticky="w", padx=6, pady=4)
+        ttk.Label(a, text="Font").grid(row=1, column=0, sticky="w")
+        ttk.Combobox(a, textvariable=self.font_var, values=family_names(), state="readonly", width=22).grid(
+            row=1, column=1, sticky="w", padx=6, pady=4)
+        ttk.Label(a, text="Accent color").grid(row=2, column=0, sticky="w")
+        af = ttk.Frame(a)
+        af.grid(row=2, column=1, sticky="w", padx=6)
+        ttk.Entry(af, textvariable=self.accent_var, width=10).pack(side="left")
+        ttk.Button(af, text="Pick…", command=self.pick_color).pack(side="left", padx=4)
+        ttk.Label(af, text="(blank = theme default)", foreground="#666").pack(side="left")
+        ttk.Label(a, text="Hand-drawn wobble").grid(row=3, column=0, sticky="w")
+        ttk.Scale(a, from_=0, to=2, variable=self.wobble_var, length=200).grid(row=3, column=1, sticky="w",
+                                                                                 padx=6)
+        ttk.Checkbutton(a, text="Show caption headline", variable=self.cap_on).grid(row=4, column=1, sticky="w")
+        ttk.Checkbutton(a, text="Show section name", variable=self.sec_on).grid(row=5, column=1, sticky="w")
+        ttk.Checkbutton(a, text="Ground line", variable=self.ground_on).grid(row=6, column=1, sticky="w")
+        ttk.Button(a, text="Preview current slide", command=lambda: (self.nb.select(1), self.preview_slide())
+                   ).grid(row=7, column=1, sticky="w", pady=6)
+
+        b = ttk.LabelFrame(f, text="Pictures", padding=10)
+        b.pack(fill="x", pady=10)
+        self.img_mode = tk.StringVar(value=self.s["image_mode"])
+        for val, txt in [("code", "Drawn stick figures (fast, consistent, no GPU)"),
+                         ("mixed", "Drawn, plus ComfyUI for slides ticked 'Use ComfyUI'"),
+                         ("comfy", "ComfyUI for every slide (slow; caption drawn on top)")]:
+            ttk.Radiobutton(b, text=txt, variable=self.img_mode, value=val).pack(anchor="w")
+        cf = ttk.Frame(b)
+        cf.pack(fill="x", pady=(8, 0))
+        ttk.Label(cf, text="ComfyUI URL").pack(side="left")
+        self.comfy_url = tk.StringVar(value=self.s["comfy_url"])
+        ttk.Entry(cf, textvariable=self.comfy_url, width=26).pack(side="left", padx=6)
+        ttk.Label(cf, text="Workflow (API format, with {{PROMPT}})").pack(side="left", padx=(12, 4))
+        self.comfy_wf = tk.StringVar(value=self.s["comfy_workflow"])
+        ttk.Entry(cf, textvariable=self.comfy_wf, width=40).pack(side="left")
+        ttk.Button(cf, text="…", width=3, command=lambda: self.comfy_wf.set(
+            filedialog.askopenfilename(filetypes=[("Workflow JSON", "*.json")]) or self.comfy_wf.get())
+                   ).pack(side="left", padx=4)
+
+        c = ttk.LabelFrame(f, text="Motion", padding=10)
+        c.pack(fill="x")
+        self.fade_var = tk.DoubleVar(value=self.s["fade"])
+        self.zoom_on = tk.BooleanVar(value=self.s["slow_zoom"])
+        ttk.Label(c, text="Fade-in per slide (s)").pack(side="left")
+        ttk.Spinbox(c, from_=0, to=1, increment=0.05, textvariable=self.fade_var, width=6).pack(side="left",
+                                                                                                padx=6)
+        ttk.Checkbutton(c, text="Slow zoom (Ken Burns; renders slower)", variable=self.zoom_on).pack(
+            side="left", padx=16)
+
+    def pick_color(self):
+        c = colorchooser.askcolor(self.accent_var.get() or "#e4572e")[1]
+        if c:
+            self.accent_var.set(c)
+
+    # ------------------------------------------------------------ tab 5: render
+    def _build_render_tab(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="5  Render")
+        a = ttk.LabelFrame(f, text="Sound and output", padding=10)
+        a.pack(fill="x")
+        self.music_var = tk.StringVar(value=self.s.get("music_path", ""))
+        self.music_vol = tk.DoubleVar(value=self.s.get("music_volume", 0.1))
+        self.burn_on = tk.BooleanVar(value=self.s.get("burn_subtitles", False))
+        self.norm_on = tk.BooleanVar(value=self.s.get("normalize_audio", True))
+        self.enc_var = tk.StringVar(value=self.s.get("encoder", "auto"))
+        ttk.Label(a, text="Background music").grid(row=0, column=0, sticky="w")
+        ttk.Entry(a, textvariable=self.music_var, width=60).grid(row=0, column=1, padx=6, pady=4, sticky="w")
+        ttk.Button(a, text="…", width=3, command=lambda: self.music_var.set(
+            filedialog.askopenfilename(filetypes=[("Audio", "*.mp3 *.wav *.m4a *.ogg *.flac")]) or
+            self.music_var.get())).grid(row=0, column=2)
+        ttk.Label(a, text="Music volume").grid(row=1, column=0, sticky="w")
+        ttk.Scale(a, from_=0, to=0.4, variable=self.music_vol, length=200).grid(row=1, column=1, sticky="w",
+                                                                                padx=6)
+        ttk.Checkbutton(a, text="Burn subtitles into the video (an .srt file is always made too)",
+                        variable=self.burn_on).grid(row=2, column=1, sticky="w")
+        ttk.Checkbutton(a, text="Even out loudness (YouTube level, -16 LUFS)", variable=self.norm_on).grid(
+            row=3, column=1, sticky="w")
+        ttk.Label(a, text="Encoder").grid(row=4, column=0, sticky="w")
+        ttk.Combobox(a, textvariable=self.enc_var, values=["auto", "nvenc", "x264"], state="readonly",
+                     width=8).grid(row=4, column=1, sticky="w", padx=6, pady=4)
+
+        b = ttk.Frame(f)
+        b.pack(fill="x", pady=10)
+        ttk.Button(b, text="🎬  Render video", style="Big.TButton", command=self.render).pack(side="left")
+        ttk.Button(b, text="Slides only (PNG)", command=lambda: self.render(images_only=True)).pack(side="left",
+                                                                                                   padx=8)
+        ttk.Button(b, text="Stop", command=self.stop).pack(side="left")
+        ttk.Button(b, text="Open output folder", command=self.open_output).pack(side="right")
+        self.logbox = tk.Text(f, height=20, state="disabled", wrap="word", font=("Consolas", 9),
+                              background="#111", foreground="#ddd")
+        self.logbox.pack(fill="both", expand=True)
+
+    def render(self, images_only=False):
+        if not self.project or not self.project.get("slides"):
+            messagebox.showinfo("Render", "Write or open a script first.")
+            return
+        self.apply_slide(quiet=True)
+        self.save_project(quiet=True)
+        self._collect_settings()
+        self.save_settings()
+        proj = copy.deepcopy(self.project)
+        settings = copy.deepcopy(self.s)
+        out = self.project_dir
+
+        def work():
+            return render_project(proj, settings, out, log=self.log, progress=self.progress,
+                                  cancel=self.cancel_flag.is_set, only_images=images_only)
+
+        def done(res):
+            if res and res.get("video"):
+                if messagebox.askyesno("Done", f"Video finished ({fmt_ts(res['duration'])}).\n\nOpen the folder?"):
+                    open_path(os.path.dirname(res["video"]))
+            elif res and res.get("images"):
+                open_path(os.path.dirname(res["images"][0]))
+        self.nb.select(4)
+        self.run_bg("Rendering", work, done)
+
+    def open_output(self):
+        if self.project_dir and os.path.isdir(self.project_dir):
+            open_path(self.project_dir)
+
+    # ------------------------------------------------------------ settings / projects
+    def _collect_settings(self):
+        s = self.s
+        if hasattr(self, "voice_label"):
+            for k, key in enumerate(("voice", "voice2", "voice3")):
+                s[key] = self.voice_map.get(self.voice_labels[k].get(), s.get(key) or "kokoro:af_heart")
+            inv = {v: k for k, v in self.style_names.items()}
+            s["voice_style"] = inv.get(self.style_var.get(), "natural")
+            s["tts_speed"] = round(float(self.speed_var.get()), 2)
+            s["pause_after"] = float(self.pause_var.get())
+            s["device"] = self.device_var.get()
+            s["clone_sample"] = self.clone_var.get()
+            s["openai_style"] = self.openai_style.get().strip()
+            for pid, vars_ in self.key_vars.items():
+                for k, var in vars_.items():
+                    s["cloud"].setdefault(pid, {})[k] = var.get().strip()
+        if hasattr(self, "theme_var"):
+            s.update(theme=self.theme_var.get(), font=self.font_var.get(), accent=self.accent_var.get().strip(),
+                     show_captions=self.cap_on.get(), show_section=self.sec_on.get(),
+                     ground_line=self.ground_on.get(), wobble=round(float(self.wobble_var.get()), 2),
+                     image_mode=self.img_mode.get(), comfy_url=self.comfy_url.get().strip(),
+                     comfy_workflow=self.comfy_wf.get().strip(), fade=float(self.fade_var.get()),
+                     slow_zoom=self.zoom_on.get())
+        if hasattr(self, "music_var"):
+            s.update(music_path=self.music_var.get().strip(), music_volume=round(float(self.music_vol.get()), 3),
+                     burn_subtitles=self.burn_on.get(), normalize_audio=self.norm_on.get(),
+                     encoder=self.enc_var.get())
+        if hasattr(self, "model_var"):
+            fmt, hosts = self._hosts()
+            s.update(format=fmt, hosts=hosts, niche=self.niche_var.get().strip())
+            s.update(ollama_model=self.model_var.get().strip(), ollama_url=self.ollama_url.get().strip(),
+                     minutes=int(self.min_var.get() or 10), audience=self.aud_var.get(), tone=self.tone_var.get())
+
+    def set_project(self, proj, folder):
+        self.project = proj
+        self.project_dir = folder
+        os.makedirs(folder, exist_ok=True)
+        self.sel = None
+        self.refresh_list()
+        if proj["slides"]:
+            self.slide_list.selection_set(0)
+            self.select_slide(0)
+
+    def new_project(self):
+        self.set_project({"title": "Untitled", "topic": "", "description": "", "speakers": ["Narrator"],
+                          "slides": []},
+                         os.path.join(PROJECTS_DIR, "untitled"))
+        self.nb.select(0)
+
+    def save_project(self, quiet=False):
+        if not self.project:
+            return
+        self.apply_slide(quiet=True)
+        os.makedirs(self.project_dir, exist_ok=True)
+        path = os.path.join(self.project_dir, "project.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(self.project, fh, indent=2, ensure_ascii=False)
+        self.s["last_project"] = path
+        if not quiet:
+            self.log(f"Saved {path}")
+
+    def load_project(self, path):
+        with open(path, encoding="utf-8") as fh:
+            proj = json.load(fh)
+        proj["slides"] = [x for x in proj.get("slides", []) if isinstance(x, dict) and x.get("narration")]
+        folder = os.path.dirname(path)
+        if os.path.abspath(folder).startswith(os.path.abspath(os.path.join(APP_DIR, "examples"))):
+            folder = os.path.join(PROJECTS_DIR, slugify(proj.get("title")))
+        self.set_project(proj, folder)
+        self.s["last_project"] = path
+
+    def open_project(self):
+        p = filedialog.askopenfilename(initialdir=PROJECTS_DIR if os.path.isdir(PROJECTS_DIR) else APP_DIR,
+                                       filetypes=[("Project", "project.json *.json")])
+        if p:
+            self.load_project(p)
+
+    def load_sample(self):
+        self.load_project(os.path.join(APP_DIR, "examples", "sample_project.json"))
+        self.nb.select(1)
+
+    # ------------------------------------------------------------ updates
+    def check_updates(self, quiet=False):
+        repo, branch = self.s.get("github_repo"), self.s.get("github_branch", "main")
+
+        def work():
+            try:
+                return updater.check(repo, branch)
+            except Exception as e:
+                if not quiet:
+                    raise
+                self.log(f"Update check skipped: {e}")
+                return None
+
+        def done(res):
+            if not res:
+                return
+            new, newer = res
+            if not newer:
+                if not quiet:
+                    messagebox.showinfo("Update", "You're on the latest version.")
+                return
+            if messagebox.askyesno("Update available",
+                                   f"A new version is on GitHub:\n\n{new['message']}\n({new['date'][:10]})\n\n"
+                                   "Download and restart now? Your settings, projects and voices are kept."):
+                self.run_bg("Updating", lambda: updater.apply_update(repo, branch, log=self.log),
+                            lambda r: r and self._restart())
+        self.run_bg("Checking for updates", work, done, quiet=quiet)
+
+    def _restart(self):
+        self.save_settings()
+        if self.project:
+            self.save_project(quiet=True)
+        self.destroy()
+        updater.restart()
+
+
+if __name__ == "__main__":
+    App().mainloop()

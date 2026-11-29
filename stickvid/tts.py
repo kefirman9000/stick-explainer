@@ -1,0 +1,437 @@
+"""Narration voices — same line-up as Shelf Reader.
+
+Voice ids (stored in settings as "voice"):
+  kokoro:<id>        Kokoro natural voices, free, run on this PC (kokoro-onnx, one ~330 MB download)
+  piper:<model id>   Piper voices in 30+ languages, free, each downloads once (~64 MB, via sherpa-onnx)
+  openai:<voice>     Premium, your own API key (gpt-4o-mini-tts, follows the narrator style)
+  elevenlabs:<id>    Premium, your own API key
+  azure:<name>       Premium, your own key + region
+  google:<name>      Premium, your own API key (Chirp 3 HD, Studio, Neural2)
+  clone:<wav path>   Chatterbox voice cloning from a 10-20 s sample, free, on this PC (optional install)
+  silent             No voice, timing only (fast previews)
+Every engine writes a 16-bit mono WAV.
+"""
+import os
+import re
+import tarfile
+import urllib.request
+import wave
+
+import numpy as np
+import requests
+
+from .ffmpeg_util import ffmpeg_exe, run_quiet
+
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VOICE_DIR = os.path.join(APP_DIR, "voices")
+
+# ---------------------------------------------------------------- catalogs
+KOKORO_VOICES = [
+    ("af_heart", "Heart", "en-US", "Female"), ("af_bella", "Bella", "en-US", "Female"),
+    ("af_nicole", "Nicole", "en-US", "Female"), ("af_aoede", "Aoede", "en-US", "Female"),
+    ("af_kore", "Kore", "en-US", "Female"), ("af_sarah", "Sarah", "en-US", "Female"),
+    ("af_nova", "Nova", "en-US", "Female"), ("af_alloy", "Alloy", "en-US", "Female"),
+    ("af_sky", "Sky", "en-US", "Female"), ("am_michael", "Michael", "en-US", "Male"),
+    ("am_fenrir", "Fenrir", "en-US", "Male"), ("am_puck", "Puck", "en-US", "Male"),
+    ("am_echo", "Echo", "en-US", "Male"), ("am_eric", "Eric", "en-US", "Male"), ("am_liam", "Liam", "en-US", "Male"),
+    ("bf_emma", "Emma", "en-GB", "Female"), ("bf_isabella", "Isabella", "en-GB", "Female"),
+    ("bf_alice", "Alice", "en-GB", "Female"), ("bf_lily", "Lily", "en-GB", "Female"),
+    ("bm_george", "George", "en-GB", "Male"), ("bm_fable", "Fable", "en-GB", "Male"),
+    ("bm_lewis", "Lewis", "en-GB", "Male"), ("bm_daniel", "Daniel", "en-GB", "Male"),
+]
+KOKORO_BEST = {"af_heart", "af_bella", "af_nicole", "bf_emma"}
+KOKORO_BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
+KOKORO_FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
+
+PIPER_BASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
+# (model id, label, file inside the archive)
+PIPER_VOICES = [
+    ("vits-piper-en_US-lessac-medium", "Lessac · English (US) · Female", "en_US-lessac-medium.onnx"),
+    ("vits-piper-en_US-amy-medium", "Amy · English (US) · Female", "en_US-amy-medium.onnx"),
+    ("vits-piper-en_US-ryan-medium", "Ryan · English (US) · Male", "en_US-ryan-medium.onnx"),
+    ("vits-piper-en_US-joe-medium", "Joe · English (US) · Male", "en_US-joe-medium.onnx"),
+    ("vits-piper-en_GB-alan-medium", "Alan · English (UK) · Male", "en_GB-alan-medium.onnx"),
+    ("vits-piper-en_GB-jenny_dioco-medium", "Jenny · English (UK) · Female", "en_GB-jenny_dioco-medium.onnx"),
+    ("vits-piper-de_DE-thorsten-medium", "Thorsten · German · Male", "de_DE-thorsten-medium.onnx"),
+    ("vits-piper-es_ES-davefx-medium", "Davefx · Spanish · Male", "es_ES-davefx-medium.onnx"),
+    ("vits-piper-fr_FR-siwis-medium", "Siwis · French · Female", "fr_FR-siwis-medium.onnx"),
+    ("vits-piper-it_IT-paola-medium", "Paola · Italian · Female", "it_IT-paola-medium.onnx"),
+    ("vits-piper-pt_BR-faber-medium", "Faber · Portuguese (BR) · Male", "pt_BR-faber-medium.onnx"),
+    ("vits-piper-nl_BE-nathalie-medium", "Nathalie · Dutch · Female", "nl_BE-nathalie-medium.onnx"),
+    ("vits-piper-pl_PL-gosia-medium", "Gosia · Polish · Female", "pl_PL-gosia-medium.onnx"),
+    ("vits-piper-ru_RU-irina-medium", "Irina · Russian · Female", "ru_RU-irina-medium.onnx"),
+    ("vits-piper-ru_RU-dmitri-medium", "Dmitri · Russian · Male", "ru_RU-dmitri-medium.onnx"),
+    ("vits-piper-cs_CZ-jirka-medium", "Jirka · Czech · Male", "cs_CZ-jirka-medium.onnx"),
+    ("vits-piper-sv_SE-nst-medium", "NST · Swedish", "sv_SE-nst-medium.onnx"),
+    ("vits-piper-tr_TR-dfki-medium", "DFKI · Turkish", "tr_TR-dfki-medium.onnx"),
+    ("vits-piper-zh_CN-huayan-medium", "Huayan · Chinese · Female", "zh_CN-huayan-medium.onnx"),
+]
+OPENAI_VOICES = ["alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova", "onyx", "sage",
+                 "shimmer", "verse"]
+CLOUD = {
+    "openai": {"name": "OpenAI", "needs": ["key"], "link": "https://platform.openai.com/api-keys"},
+    "elevenlabs": {"name": "ElevenLabs", "needs": ["key"], "link": "https://elevenlabs.io/app/settings/api-keys"},
+    "azure": {"name": "Microsoft Azure", "needs": ["key", "region"],
+              "link": "https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices"},
+    "google": {"name": "Google Cloud", "needs": ["key"],
+               "link": "https://console.cloud.google.com/apis/library/texttospeech.googleapis.com"},
+}
+
+# Narrator styles: pace, pauses, and how premium voices perform (mirrors Shelf Reader's reading styles,
+# tuned for explainer videos).
+STYLES = {
+    "natural": dict(name="Natural", speed=1.0, pause=1.0,
+                    openai="Narrate like a skilled explainer-video host: natural, warm and clear, with gentle "
+                           "variation in pace and tone.", el=(0.5, 0.15), azure="narration-professional"),
+    "documentary": dict(name="Documentary", speed=0.96, pause=1.2,
+                        openai="Narrate like a calm, authoritative documentary narrator: rich, measured and "
+                               "curious, with a small beat before key facts.", el=(0.65, 0.12),
+                        azure="documentary-narration"),
+    "lecture": dict(name="Nonfiction / lecture", speed=1.0, pause=1.1,
+                    openai="Read like a clear, confident teacher: measured and articulate, engaged, lightly "
+                           "emphasizing key ideas.", el=(0.65, 0.1), azure="narration-professional"),
+    "youtuber": dict(name="Energetic YouTuber", speed=1.08, pause=0.8,
+                     openai="Talk like an upbeat, friendly YouTuber explaining something cool: energetic, "
+                            "conversational and expressive, with a smile in the voice.", el=(0.3, 0.5),
+                     azure="cheerful"),
+    "calm": dict(name="Calm / relaxing", speed=0.92, pause=1.35,
+                 openai="Narrate softly and soothingly: unhurried, warm and gentle, with relaxed pauses.",
+                 el=(0.75, 0.05), azure="narration-relaxed"),
+    "dramatic": dict(name="Dramatic", speed=0.97, pause=1.3,
+                     openai="Narrate like a dramatic storyteller: rich and resonant, with bold emotion and "
+                            "weighty pauses before reveals.", el=(0.3, 0.55), azure="narration-professional"),
+}
+
+
+def style(name):
+    return STYLES.get(name or "natural", STYLES["natural"])
+
+
+def lang_label(code):
+    return {"en-US": "English (US)", "en-GB": "English (UK)"}.get(code, code)
+
+
+def local_voice_choices():
+    """(voice id, readable label) for the free on-PC voices."""
+    out = [(f"kokoro:{vid}", f"{name} · {lang_label(lang)} · {g} · Kokoro{' ★' if vid in KOKORO_BEST else ''}")
+           for vid, name, lang, g in KOKORO_VOICES]
+    for mid, label, _ in PIPER_VOICES:
+        mark = "" if piper_installed(mid) else "  (downloads ~64 MB)"
+        out.append((f"piper:{mid}", f"{label} · Piper{mark}"))
+    return out
+
+
+def cloud_voice_choices(settings, provider, timeout=15):
+    """Live voice list for a premium provider (needs its key)."""
+    c = (settings.get("cloud") or {}).get(provider) or {}
+    if not all(c.get(k) for k in CLOUD[provider]["needs"]):
+        return []
+    if provider == "openai":
+        return [(f"openai:{v}", f"{v.title()} · OpenAI") for v in OPENAI_VOICES]
+    if provider == "elevenlabs":
+        r = requests.get("https://api.elevenlabs.io/v1/voices", headers={"xi-api-key": c["key"]}, timeout=timeout)
+        r.raise_for_status()
+        return [(f"elevenlabs:{v['voice_id']}",
+                 f"{v['name']} · {(v.get('labels') or {}).get('accent', '')} {(v.get('labels') or {}).get('gender', '')}"
+                 .strip() + " · ElevenLabs") for v in r.json().get("voices", [])]
+    if provider == "azure":
+        r = requests.get(f"https://{c['region']}.tts.speech.microsoft.com/cognitiveservices/voices/list",
+                         headers={"Ocp-Apim-Subscription-Key": c["key"]}, timeout=timeout)
+        r.raise_for_status()
+        return [(f"azure:{v['ShortName']}", f"{v.get('LocalName') or v['DisplayName']} · {v['Locale']} · "
+                                            f"{v.get('Gender', '')} · Azure")
+                for v in r.json() if v["Locale"].lower().startswith("en-")]
+    if provider == "google":
+        r = requests.get("https://texttospeech.googleapis.com/v1/voices",
+                         params={"languageCode": "en", "key": c["key"]}, timeout=timeout)
+        r.raise_for_status()
+
+        def rank(n):
+            return 0 if "Chirp3-HD" in n else 1 if "Studio" in n else 2 if "Neural2" in n else 9
+        vs = sorted([v for v in r.json().get("voices", []) if rank(v["name"]) < 9],
+                    key=lambda v: (rank(v["name"]), v["name"]))
+        return [(f"google:{v['name']}", f"{v['name']} · {v.get('ssmlGender', '').title()} · Google") for v in vs]
+    return []
+
+
+# ---------------------------------------------------------------- utils
+def clean_for_speech(text):
+    t = re.sub(r"[*_#`>\[\]]", "", text)
+    t = t.replace("&", " and ").replace("—", ", ").replace("–", ", ")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def write_wav(path, audio, sr):
+    audio = np.clip(np.asarray(audio, dtype=np.float32).flatten(), -1, 1)
+    with wave.open(path, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(int(sr))
+        w.writeframes((audio * 32767).astype(np.int16).tobytes())
+
+
+def wav_duration(path):
+    with wave.open(path, "rb") as w:
+        return w.getnframes() / float(w.getframerate())
+
+
+def mp3_to_wav(data, out_path):
+    tmp = out_path + ".src"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    try:
+        run_quiet([ffmpeg_exe(), "-y", "-i", tmp, "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", out_path])
+    finally:
+        os.remove(tmp)
+
+
+def sentences(text, max_chars=350):
+    out = []
+    for s in re.split(r"(?<=[.!?…])\s+", text):
+        while len(s) > max_chars:
+            cut = s.rfind(",", 0, max_chars)
+            cut = cut if cut > 40 else max_chars
+            out.append(s[:cut + 1])
+            s = s[cut + 1:].strip()
+        if s.strip():
+            out.append(s.strip())
+    return out
+
+
+def _download(url, dest, log, label):
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    tmp = dest + ".part"
+    log(f"Downloading {label}…")
+    with urllib.request.urlopen(url) as r, open(tmp, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        done, last = 0, -10
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            f.write(b)
+            done += len(b)
+            if total and done * 100 // total >= last + 10:
+                last = done * 100 // total
+                log(f"  {label}: {last}%")
+    os.replace(tmp, dest)
+
+
+def _onnx_providers(device):
+    try:
+        import onnxruntime as ort
+        avail = ort.get_available_providers()
+    except Exception:
+        return ["CPUExecutionProvider"]
+    if device != "cpu" and "CUDAExecutionProvider" in avail:
+        return ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    return ["CPUExecutionProvider"]
+
+
+# ---------------------------------------------------------------- engines
+class KokoroTTS:
+    def __init__(self, voice, speed, device="auto", log=print):
+        self.voice, self.speed, self.device, self.log = voice, speed, device, log
+        self.k = None
+
+    def _load(self):
+        try:
+            from kokoro_onnx import Kokoro
+        except ImportError as e:
+            raise RuntimeError("Kokoro isn't installed. Run install.bat (pip install kokoro-onnx).") from e
+        d = os.path.join(VOICE_DIR, "kokoro")
+        for f in KOKORO_FILES:
+            if not os.path.isfile(os.path.join(d, f)):
+                _download(KOKORO_BASE + f, os.path.join(d, f), self.log, "Kokoro " + f)
+        model, voices = (os.path.join(d, f) for f in KOKORO_FILES)
+        prov = _onnx_providers(self.device)
+        try:
+            import onnxruntime as ort
+            self.k = Kokoro.from_session(ort.InferenceSession(model, providers=prov), voices)
+            self.log(f"Kokoro loaded ({'GPU' if prov[0].startswith('CUDA') else 'CPU'})")
+        except Exception:
+            self.k = Kokoro(model, voices)
+            self.log("Kokoro loaded (CPU)")
+
+    def synth(self, text, out_path):
+        if self.k is None:
+            self._load()
+        lang = "en-gb" if self.voice.startswith("b") else "en-us"
+        parts, rate = [], 24000
+        for s in sentences(clean_for_speech(text)):
+            samples, rate = self.k.create(s, voice=self.voice, speed=float(self.speed), lang=lang)
+            parts += [np.asarray(samples, dtype=np.float32), np.zeros(int(rate * 0.09), dtype=np.float32)]
+        write_wav(out_path, np.concatenate(parts), rate)
+        return out_path
+
+
+def piper_installed(mid):
+    return os.path.isfile(os.path.join(VOICE_DIR, "piper", mid, ".done"))
+
+
+class PiperTTS:
+    def __init__(self, model_id, speed, log=print):
+        self.mid, self.speed, self.log = model_id, speed, log
+        self.tts = None
+
+    def _load(self):
+        try:
+            import sherpa_onnx
+        except ImportError as e:
+            raise RuntimeError("Piper voices need sherpa-onnx. Run install.bat (pip install sherpa-onnx).") from e
+        root = os.path.join(VOICE_DIR, "piper")
+        d = os.path.join(root, self.mid)
+        if not piper_installed(self.mid):
+            arc = os.path.join(root, self.mid + ".tar.bz2")
+            _download(PIPER_BASE + self.mid + ".tar.bz2", arc, self.log, "Piper voice " + self.mid)
+            with tarfile.open(arc) as t:
+                for m in t.getmembers():  # refuse odd paths
+                    if m.name.startswith(("/", "..")) or ".." in m.name.split("/"):
+                        raise RuntimeError("Unsafe path in voice archive")
+                t.extractall(root)
+            os.remove(arc)
+            open(os.path.join(d, ".done"), "w").close()
+        f = next((x[2] for x in PIPER_VOICES if x[0] == self.mid), None) or \
+            next(x for x in os.listdir(d) if x.endswith(".onnx"))
+        mc = sherpa_onnx.OfflineTtsModelConfig(vits=sherpa_onnx.OfflineTtsVitsModelConfig(
+            model=os.path.join(d, f), lexicon="", tokens=os.path.join(d, "tokens.txt"),
+            data_dir=os.path.join(d, "espeak-ng-data")), num_threads=4)
+        self.tts = sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(model=mc, max_num_sentences=1))
+
+    def synth(self, text, out_path):
+        if self.tts is None:
+            self._load()
+        parts, rate = [], 22050
+        for s in sentences(clean_for_speech(text)):
+            a = self.tts.generate(s, sid=0, speed=float(self.speed))
+            rate = a.sample_rate
+            parts += [np.asarray(a.samples, dtype=np.float32), np.zeros(int(rate * 0.12), dtype=np.float32)]
+        write_wav(out_path, np.concatenate(parts), rate)
+        return out_path
+
+
+class CloudTTS:
+    def __init__(self, provider, voice, speed, style_key, settings, log=print):
+        self.p, self.voice, self.speed, self.st, self.log = provider, voice, float(speed), style(style_key), log
+        self.c = (settings.get("cloud") or {}).get(provider) or {}
+        self.openai_extra = settings.get("openai_style", "")
+        if not all(self.c.get(k) for k in CLOUD[provider]["needs"]):
+            raise RuntimeError(f"Add your {CLOUD[provider]['name']} key in the Voice tab first.")
+
+    def _post(self, url, **kw):
+        r = requests.post(url, timeout=120, **kw)
+        if r.status_code in (401, 403):
+            raise RuntimeError(f"{CLOUD[self.p]['name']} rejected the API key: {r.text[:200]}")
+        if not r.ok:
+            raise RuntimeError(f"{CLOUD[self.p]['name']} error {r.status_code}: {r.text[:300]}")
+        return r
+
+    def synth(self, text, out_path):
+        text = clean_for_speech(text)
+        sp = self.speed
+        if self.p == "openai":
+            r = self._post("https://api.openai.com/v1/audio/speech",
+                           headers={"Authorization": "Bearer " + self.c["key"]},
+                           json={"model": self.c.get("model") or "gpt-4o-mini-tts", "voice": self.voice,
+                                 "input": text[:4000], "response_format": "mp3",
+                                 "instructions": self.openai_extra or self.st["openai"],
+                                 "speed": max(0.25, min(4.0, sp))})
+            data = r.content
+        elif self.p == "elevenlabs":
+            stab, sty = self.st["el"]
+            r = self._post(f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice}?output_format=mp3_44100_128",
+                           headers={"xi-api-key": self.c["key"], "Accept": "audio/mpeg"},
+                           json={"text": text, "model_id": self.c.get("model") or "eleven_multilingual_v2",
+                                 "voice_settings": {"stability": stab, "similarity_boost": 0.75, "style": sty,
+                                                    "use_speaker_boost": True,
+                                                    "speed": max(0.7, min(1.2, sp))}})
+            data = r.content
+        elif self.p == "azure":
+            from xml.sax.saxutils import escape
+            lang = "-".join(self.voice.split("-")[:2])
+            pct = round((sp - 1) * 100)
+            ssml = (f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
+                    f'xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="{lang}"><voice name="{escape(self.voice)}">'
+                    f'<mstts:express-as style="{self.st["azure"]}"><prosody rate="{pct:+d}%">{escape(text)}'
+                    f'</prosody></mstts:express-as></voice></speak>')
+            r = self._post(f"https://{self.c['region']}.tts.speech.microsoft.com/cognitiveservices/v1",
+                           headers={"Ocp-Apim-Subscription-Key": self.c["key"],
+                                    "Content-Type": "application/ssml+xml",
+                                    "X-Microsoft-OutputFormat": "audio-24khz-96kbitrate-mono-mp3",
+                                    "User-Agent": "StickExplainer"}, data=ssml.encode("utf-8"))
+            data = r.content
+        elif self.p == "google":
+            import base64
+            lang = "-".join(self.voice.split("-")[:2])
+            r = self._post("https://texttospeech.googleapis.com/v1/text:synthesize",
+                           params={"key": self.c["key"]},
+                           json={"input": {"text": text}, "voice": {"languageCode": lang, "name": self.voice},
+                                 "audioConfig": {"audioEncoding": "MP3", "speakingRate": max(0.25, min(2.0, sp))}})
+            data = base64.b64decode(r.json().get("audioContent", ""))
+        else:
+            raise RuntimeError("Unknown provider " + self.p)
+        mp3_to_wav(data, out_path)
+        return out_path
+
+
+class ChatterboxTTS:
+    """Clone any voice from a short, clean sample (10-20 s WAV/MP3)."""
+
+    def __init__(self, sample, style_key, device="auto", log=print):
+        self.sample, self.log = sample, log
+        stab, sty = style(style_key)["el"]
+        self.exaggeration = 0.35 + sty * 0.6
+        self.cfg = 0.3 + stab * 0.4
+        self.device = device
+        self.model = None
+
+    def synth(self, text, out_path):
+        if self.model is None:
+            try:
+                import torch
+                from chatterbox.tts import ChatterboxTTS as CB
+            except ImportError as e:
+                raise RuntimeError("Voice cloning isn't installed. Run install_voice_clone.bat.") from e
+            dev = "cuda" if self.device != "cpu" and torch.cuda.is_available() else "cpu"
+            self.log(f"Loading Chatterbox voice cloning on {dev} (first time downloads ~2 GB)…")
+            self.model = CB.from_pretrained(device=dev)
+        kw = dict(exaggeration=self.exaggeration, cfg_weight=self.cfg)
+        if self.sample and os.path.isfile(self.sample):
+            kw["audio_prompt_path"] = self.sample
+        parts = []
+        for s in sentences(clean_for_speech(text), 280):
+            wav = self.model.generate(s, **kw)
+            parts += [wav.squeeze().detach().cpu().numpy().astype(np.float32),
+                      np.zeros(int(self.model.sr * 0.12), dtype=np.float32)]
+        write_wav(out_path, np.concatenate(parts), self.model.sr)
+        return out_path
+
+
+class SilentTTS:
+    def __init__(self, speed=1.0):
+        self.wps = 2.5 * float(speed)
+
+    def synth(self, text, out_path):
+        write_wav(out_path, np.zeros(int(24000 * max(1.5, len(text.split()) / self.wps))), 24000)
+        return out_path
+
+
+def make_tts(settings, log=print):
+    vid = settings.get("voice") or "kokoro:af_heart"
+    st = settings.get("voice_style", "natural")
+    speed = float(settings.get("tts_speed", 1.0)) * style(st)["speed"]
+    kind, _, rest = vid.partition(":")
+    if kind == "kokoro":
+        return KokoroTTS(rest or "af_heart", speed, settings.get("device", "auto"), log)
+    if kind == "piper":
+        return PiperTTS(rest, speed, log)
+    if kind in CLOUD:
+        return CloudTTS(kind, rest, speed, st, settings, log)
+    if kind == "clone":
+        return ChatterboxTTS(rest or settings.get("clone_sample", ""), st, settings.get("device", "auto"), log)
+    return SilentTTS(speed)
+
+
+def preview(settings, text, out_path, log=print):
+    """Short sample for the ▶ button."""
+    return make_tts(settings, log).synth(text, out_path)

@@ -1,0 +1,432 @@
+"""Turn a topic into a long, slide-by-slide video script using a local Ollama model.
+
+Long videos are written in stages so small local models stay on track:
+  1. outline  -> title, description, sections with key points
+  2. sections -> slides (narration + stick figure scene) one section at a time
+Your own pasted script can also be split into slides and given scenes.
+"""
+import json
+import re
+import random
+
+import requests
+
+from .stickfig import POSES, PROPS, resolve_pose, resolve_prop, EXPRESSIONS
+from . import sources as src_mod
+
+WORDS_PER_MIN = 150
+POSE_LIST = ", ".join(POSES.keys())
+PROP_LIST = ", ".join(sorted(PROPS.keys()))
+EXPR_LIST = ", ".join(EXPRESSIONS)
+
+SCENE_RULES = f"""Each slide has:
+- "narration": what the narrator says (1-3 sentences, {{min_w}}-{{max_w}} words). Spoken, natural, no stage directions, no emojis, write numbers as they are spoken.
+- "caption": short on-screen headline for the slide (max 8 words).
+- "figures": 1 or 2 stick figures (sometimes 0 when a prop says it better). Each figure:
+    "pose": one of [{POSE_LIST}]
+    "expression": one of [{EXPR_LIST}]
+    "position": left | center_left | center | center_right | right
+    optional "holding": a prop name, optional "above": a prop name shown above the head,
+    optional "say": a very short speech bubble (max 8 words), or "think": a short thought bubble.
+- "props": 0-2 props. Each: {{"name": ..., "position": ..., "label": optional short label}}.
+    Prop names: [{PROP_LIST}]
+    Special props: "board" (label = up to 4 short bullet lines separated by \\n),
+                   "text" (label = a big number or short phrase, e.g. "72%"),
+                   "sign" (label = short text on a sign).
+- "image_prompt": one short sentence describing the picture (used if the user renders with an image model).
+Make the visuals match what is being said. Vary poses and props between slides. Never put a figure and a prop in the same position."""
+
+
+FORMATS = {
+    "narrator": "Single narrator",
+    "duo": "Two hosts (conversation)",
+    "trio": "Three hosts (panel)",
+}
+
+
+def format_rules(fmt, speakers):
+    if fmt == "narrator" or len(speakers) < 2:
+        return (f'Every slide has "speaker": "{speakers[0]}". One narrator talks straight to the viewer.')
+    names = ", ".join(speakers)
+    return (f'This is a conversation between {names}. Every slide has "speaker": one of [{names}] and the '
+            f'narration is that person’s line. Alternate speakers naturally (1-3 sentences each): questions, '
+            f'reactions, explanations, light banter, never two long monologues in a row. They may address each '
+            f'other by name. {speakers[0]} leads and explains most facts. Show the speaking host as a stick figure '
+            f'and include "say" with a few of their words only when it adds punch.')
+
+
+class OllamaError(RuntimeError):
+    pass
+
+
+class Ollama:
+    def __init__(self, url="http://localhost:11434", model="llama3.1:8b", temperature=0.7, num_ctx=8192,
+                 timeout=600):
+        self.url = url.rstrip("/")
+        self.model = model
+        self.temperature = temperature
+        self.num_ctx = num_ctx
+        self.timeout = timeout
+
+    def list_models(self):
+        r = requests.get(self.url + "/api/tags", timeout=10)
+        r.raise_for_status()
+        return [m["name"] for m in r.json().get("models", [])]
+
+    def chat_json(self, system, user, retries=3, log=print, cancel=None):
+        last = None
+        for attempt in range(retries):
+            if cancel and cancel():
+                raise OllamaError("Cancelled")
+            msgs = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+            if attempt and last:
+                msgs.append({"role": "user", "content": "Your last reply was not valid JSON of the required shape "
+                                                        f"({last}). Reply again with ONLY the JSON."})
+            try:
+                r = requests.post(self.url + "/api/chat", json={
+                    "model": self.model, "messages": msgs, "stream": False, "format": "json",
+                    "options": {"temperature": self.temperature, "num_ctx": self.num_ctx},
+                }, timeout=self.timeout)
+                r.raise_for_status()
+                text = r.json()["message"]["content"]
+                return parse_json(text)
+            except requests.ConnectionError as e:
+                raise OllamaError(f"Can't reach Ollama at {self.url}. Is it running? ({e})")
+            except (ValueError, KeyError) as e:
+                last = str(e)[:120]
+                log(f"  model reply wasn't usable JSON, retrying ({attempt + 1}/{retries})")
+        raise OllamaError(f"Model kept returning invalid JSON: {last}")
+
+
+def parse_json(text):
+    text = text.strip()
+    text = re.sub(r"^```(?:json)?|```$", "", text, flags=re.M).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        m = re.search(r"[\[{].*[\]}]", text, flags=re.S)
+        if m:
+            return json.loads(m.group(0))
+        raise ValueError("no JSON found")
+
+
+# ------------------------------------------------------------------ helpers
+def word_count(t):
+    return len(re.findall(r"\b[\w'’-]+\b", t or ""))
+
+
+def clean_slide(s, section=""):
+    if not isinstance(s, dict):
+        return None
+    narration = re.sub(r"\s+", " ", str(s.get("narration") or s.get("text") or "")).strip()
+    narration = re.sub(r"\[[^\]]*\]|\*+", "", narration).strip()
+    if not narration:
+        return None
+    out = {"section": s.get("section") or section, "narration": narration,
+           "speaker": str(s.get("speaker") or "").strip()[:40],
+           "caption": str(s.get("caption") or "").strip()[:80],
+           "image_prompt": str(s.get("image_prompt") or "").strip()[:300], "figures": [], "props": []}
+    for f in (s.get("figures") or [])[:3]:
+        if not isinstance(f, dict):
+            continue
+        g = {"pose": resolve_pose(f.get("pose")), "expression": str(f.get("expression") or "happy").lower(),
+             "position": str(f.get("position") or "").lower() or None}
+        for k in ("holding", "above"):
+            v = resolve_prop(f.get(k))
+            if v:
+                g[k] = v
+        for k in ("say", "think"):
+            v = str(f.get(k) or "").strip()
+            if v:
+                g[k] = " ".join(v.split()[:12])
+        if f.get("facing") in ("left", "right"):
+            g["facing"] = f["facing"]
+        out["figures"].append({k: v for k, v in g.items() if v is not None})
+    for p in (s.get("props") or [])[:3]:
+        if isinstance(p, str):
+            p = {"name": p}
+        if not isinstance(p, dict) or not p.get("name"):
+            continue
+        name = str(p["name"]).lower().strip()
+        if name not in ("board", "whiteboard", "list", "text", "number", "big_text", "stat", "sign", "label"):
+            name = resolve_prop(name) or "sign"
+        q = {"name": name}
+        if p.get("position"):
+            q["position"] = str(p["position"]).lower()
+        lab = p.get("label")
+        if isinstance(lab, list):
+            lab = "\n".join(str(x) for x in lab)
+        if lab:
+            q["label"] = str(lab)[:200]
+        elif name == "sign":
+            q["label"] = str(p["name"]).replace("_", " ").title()
+        out["props"].append(q)
+    if not out["figures"] and not out["props"]:
+        out.update(heuristic_scene(narration))
+    if not out["caption"]:
+        out["caption"] = " ".join(narration.split()[:6]).rstrip(",.;:") + "…"
+    if not out["speaker"]:
+        out.pop("speaker")
+    return out
+
+
+_rng = random.Random(7)
+_POSE_CYCLE = ["explain", "point", "present", "think", "stand", "wave", "shrug", "walk", "hold", "cheer"]
+
+
+def heuristic_scene(narration, i=None):
+    """No-LLM fallback: pick a pose and a prop from keywords in the narration."""
+    words = re.findall(r"[a-z]+", narration.lower())
+    prop = None
+    for w in words:
+        prop = resolve_prop(w) or resolve_prop(w.rstrip("s"))
+        if prop:
+            break
+    low = narration.lower()
+    if any(k in low for k in ("but ", "problem", "danger", "risk", "mistake", "worse", "bad")):
+        pose, expr = "shrug", "worried"
+    elif any(k in low for k in ("great", "win", "success", "best", "amazing", "good news")):
+        pose, expr = "cheer", "laugh"
+    elif "?" in narration:
+        pose, expr = "think", "thinking"
+    else:
+        pose, expr = _POSE_CYCLE[(i if i is not None else _rng.randint(0, 99)) % len(_POSE_CYCLE)], "happy"
+    scene = {"figures": [{"pose": pose, "expression": expr, "position": "center_left" if prop else "center"}],
+             "props": [{"name": prop, "position": "right"}] if prop else []}
+    if "?" in narration and not prop:
+        scene["figures"][0]["above"] = "question"
+    return scene
+
+
+def split_text_into_chunks(text, target_words=40, max_words=65):
+    """Split a pasted script into slide-sized narration chunks on sentence boundaries."""
+    paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
+    chunks = []
+    for para in paras:
+        start = len(chunks)
+        sents = re.split(r"(?<=[.!?…])\s+(?=[\"'“A-Z0-9])", para)
+        cur = []
+        for s in sents:
+            if cur and word_count(" ".join(cur + [s])) > max_words:
+                chunks.append(" ".join(cur))
+                cur = []
+            cur.append(s)
+            if word_count(" ".join(cur)) >= target_words:
+                chunks.append(" ".join(cur))
+                cur = []
+        if cur:
+            if chunks and word_count(" ".join(cur)) < 10 and word_count(chunks[-1]) < max_words and len(chunks) > start:
+                chunks[-1] += " " + " ".join(cur)
+            else:
+                chunks.append(" ".join(cur))
+    return [c.strip() for c in chunks if c.strip()]
+
+
+# ------------------------------------------------------------------ generation
+def make_outline(llm, topic, minutes, audience, tone, extra, log=print, cancel=None, source=None):
+    n_sections = max(2, min(18, round(minutes / 2.5)))
+    src_block = ""
+    if source:
+        src_block = (f"\nResearch source: \"{source['title']}\" ({src_mod.source_words(source)} words). Numbered "
+                     f"sections with their openings:\n{src_mod.source_digest(source)}\n\nBase the video on this "
+                     "source. For every section add \"source_sections\": the numbers of the source sections it "
+                     "draws from. Pick the most interesting material for the length; skip trivia.\n")
+    system = "You are an expert YouTube scriptwriter for long-form educational explainer videos. Reply with JSON only."
+    user = f"""Plan an informational video.
+Topic: {topic}
+Length: about {minutes} minutes of narration (~{int(minutes * WORDS_PER_MIN)} words).
+Audience: {audience}
+Tone: {tone}
+{('Extra instructions: ' + extra) if extra else ''}
+{src_block}
+Return JSON: {{"title": "catchy YouTube title", "description": "2-3 sentence YouTube description",
+"sections": [{{"title": "...", "summary": "what this section covers", "key_points": ["...", "..."]{', "source_sections": [0, 2]' if source else ''}}}]}}
+Use exactly {n_sections} sections. The first section is a hook/intro that makes viewers want to keep watching.
+The last section is a recap and outro. Points must be factual and specific; no filler."""
+    data = llm.chat_json(system, user, log=log, cancel=cancel)
+    secs = [s for s in data.get("sections", []) if isinstance(s, dict) and s.get("title")]
+    if not secs:
+        raise OllamaError("Outline had no sections")
+    return {"title": data.get("title") or topic, "description": data.get("description", ""), "sections": secs}
+
+
+def write_section(llm, outline, idx, words, tone, prev_tail, log=print, cancel=None, source=None,
+                  fmt="narrator", speakers=("Narrator",)):
+    sec = outline["sections"][idx]
+    src_block = ""
+    if source:
+        txt = src_mod.source_text_for(source, sec.get("source_sections"),
+                                      sec["title"] + " " + " ".join(map(str, sec.get("key_points", []))))
+        if txt:
+            src_block = ("\nSource material for this section (stick to these facts; explain them in your own words, "
+                         f"do not read it out or mention 'the article'):\n<<<\n{txt}\n>>>\n")
+    n_slides = max(2, round(words / 42))
+    rules = SCENE_RULES.replace("{min_w}", "25").replace("{max_w}", "60")
+    system = ("You write narration and stick-figure storyboards for educational explainer videos. "
+              "Reply with JSON only.")
+    others = "; ".join(f"{i + 1}. {s['title']}" for i, s in enumerate(outline["sections"]))
+    user = f"""Video title: {outline['title']}
+All sections: {others}
+Write section {idx + 1}: "{sec['title']}" — {sec.get('summary', '')}
+Key points to cover: {json.dumps(sec.get('key_points', []))}
+Tone: {tone}
+Target: about {words} words of narration split into about {n_slides} slides.
+{('The previous slide ended with: "' + prev_tail + '". Continue smoothly, do not repeat it or re-introduce the video.') if prev_tail else 'This is the very start of the video: open with a strong hook.'}
+{'This is the last section: wrap up and end with a short sign-off.' if idx == len(outline['sections']) - 1 else 'Do not wrap up the whole video yet.'}
+{src_block}
+{format_rules(fmt, list(speakers))}
+
+{rules}
+
+Return JSON: {{"slides": [ ... ]}}"""
+    best = []
+    for attempt in range(2):
+        data = llm.chat_json(system, user, log=log, cancel=cancel)
+        slides = data.get("slides") if isinstance(data, dict) else data
+        out = [clean_slide(s, sec["title"]) for s in (slides or []) if isinstance(s, dict)]
+        out = [s for s in out if s]
+        got = sum(word_count(s["narration"]) for s in out)
+        if got > sum(word_count(s["narration"]) for s in best):
+            best = out
+        if got >= words * 0.6 or attempt == 1:
+            break
+        log(f"  only {got} of ~{words} words, asking for more detail")
+        user += (f"\n\nYour previous attempt had only {got} words. Write the FULL section: about {words} words "
+                 f"across about {n_slides} slides, with concrete facts, examples and explanations.")
+    if not best:
+        raise OllamaError(f"Section {idx + 1} came back empty")
+    return best
+
+
+def scenes_for_narrations(llm, narrations, title, log=print, cancel=None, batch=8):
+    """Give stick-figure scenes to narration chunks the user wrote."""
+    rules = SCENE_RULES.replace("{min_w}", "same").replace("{max_w}", "same")
+    out = []
+    for b in range(0, len(narrations), batch):
+        part = narrations[b:b + batch]
+        log(f"  designing scenes {b + 1}-{b + len(part)} of {len(narrations)}")
+        user = f"""Video: {title}
+Design one slide for each narration below. Keep each narration EXACTLY as given (copy it into "narration").
+{rules}
+Narrations:
+{json.dumps(part, ensure_ascii=False, indent=1)}
+Return JSON: {{"slides": [ ... exactly {len(part)} slides in the same order ... ]}}"""
+        try:
+            data = llm.chat_json("You storyboard stick-figure explainer videos. Reply with JSON only.", user,
+                                 log=log, cancel=cancel)
+            slides = data.get("slides", []) if isinstance(data, dict) else data
+        except OllamaError as e:
+            if "Cancelled" in str(e) or "reach" in str(e):
+                raise
+            slides = []
+        for i, n in enumerate(part):
+            s = slides[i] if i < len(slides) and isinstance(slides[i], dict) else {}
+            s = dict(s)
+            s["narration"] = n
+            c = clean_slide(s)
+            if not c or (not s.get("figures") and not s.get("props")):
+                c = {"narration": n, "caption": c["caption"] if c else "", "image_prompt": "",
+                     **heuristic_scene(n, b + i)}
+                c = clean_slide(c)
+            out.append(c)
+    return out
+
+
+def generate_project(llm, topic, minutes=10, audience="curious adults", tone="friendly, clear, a little funny",
+                     extra="", log=print, progress=None, cancel=None, source=None, fmt="narrator",
+                     speakers=("Narrator",)):
+    speakers = [x for x in speakers if x] or ["Narrator"]
+    speakers = speakers[:{"narrator": 1, "duo": 2, "trio": 3}.get(fmt, 1)]
+    if source:
+        log(f"Source: {source['title']} — {len(source['sections'])} sections, "
+            f"{src_mod.source_words(source)} words")
+        topic = topic or source["title"]
+    log(f"Planning outline with {llm.model}…")
+    outline = make_outline(llm, topic, minutes, audience, tone, extra, log=log, cancel=cancel, source=source)
+    n = len(outline["sections"])
+    log(f"Title: {outline['title']}  ({n} sections)")
+    total_words = minutes * WORDS_PER_MIN
+    slides = []
+    for i, sec in enumerate(outline["sections"]):
+        if cancel and cancel():
+            raise OllamaError("Cancelled")
+        share = total_words / n * (0.7 if i in (0, n - 1) else 1.0)
+        share = int(share * (total_words / sum(total_words / n * (0.7 if k in (0, n - 1) else 1.0)
+                                               for k in range(n))))
+        log(f"Writing section {i + 1}/{n}: {sec['title']} (~{share} words)")
+        prev_tail = slides[-1]["narration"][-200:] if slides else ""
+        sec_slides = write_section(llm, outline, i, share, tone, prev_tail, log=log, cancel=cancel,
+                                   source=source, fmt=fmt, speakers=speakers)
+        for sl in sec_slides:
+            if sl.get("speaker") not in speakers:
+                sl["speaker"] = speakers[0]
+        slides.extend(sec_slides)
+        if progress:
+            progress((i + 1) / n)
+    words = sum(word_count(s["narration"]) for s in slides)
+    log(f"Script done: {len(slides)} slides, {words} words (~{words / WORDS_PER_MIN:.1f} min)")
+    desc = outline["description"]
+    if source and source.get("url"):
+        desc += f"\n\nSource: {source['title']} — {source['url']}"
+        if "wikipedia.org" in source["url"]:
+            desc += " (text available under CC BY-SA 4.0)"
+    return {"title": outline["title"], "topic": topic, "description": desc, "format": fmt,
+            "speakers": speakers, "outline": outline["sections"], "slides": slides}
+
+
+def suggest_topics(llm, niche="", n=12, avoid=(), log=print, cancel=None):
+    """Brainstorm video topics. Returns [{"title", "hook"}]."""
+    user = f"""Suggest {n} topics for long-form educational explainer videos on YouTube{(' about: ' + niche) if niche else ' across science, history, money, psychology, technology and nature'}.
+Pick topics with real depth (enough material for 10-30 minutes), a curiosity hook, and lasting interest.
+{('Avoid these, already suggested: ' + '; '.join(avoid)) if avoid else ''}
+Return JSON: {{"topics": [{{"title": "the video title", "hook": "one sentence on why people will click"}}]}}"""
+    data = llm.chat_json("You are a YouTube content strategist. Reply with JSON only.", user, log=log, cancel=cancel)
+    out = []
+    for t in (data.get("topics", []) if isinstance(data, dict) else data) or []:
+        if isinstance(t, dict) and t.get("title"):
+            out.append({"title": str(t["title"]).strip(), "hook": str(t.get("hook", "")).strip()})
+        elif isinstance(t, str):
+            out.append({"title": t.strip(), "hook": ""})
+    return out
+
+
+SPEAKER_LINE = re.compile(r"^\s*([A-Z][\w .'-]{0,24}):\s+(.+)$")
+
+
+def split_dialogue(text):
+    """'Name: line' scripts -> [(speaker, text)], or None if the text isn't written that way."""
+    lines = [l for l in text.splitlines() if l.strip()]
+    hits = [SPEAKER_LINE.match(l) for l in lines]
+    if not lines or sum(1 for h in hits if h) < max(2, len(lines) * 0.6):
+        return None
+    out = []
+    for l, h in zip(lines, hits):
+        if h:
+            out.append([h.group(1).strip(), h.group(2).strip()])
+        elif out:
+            out[-1][1] += " " + l.strip()
+    merged = []
+    for spk, t in out:  # split long lines, keep speaker
+        for c in split_text_into_chunks(t):
+            merged.append((spk, c))
+    return merged
+
+
+def project_from_text(llm, text, title="My video", log=print, cancel=None, use_llm=True):
+    dialogue = split_dialogue(text)
+    if dialogue:
+        speakers = list(dict.fromkeys(s for s, _ in dialogue))
+        log(f"Found a conversation script: {', '.join(speakers)}")
+        chunks = [c for _, c in dialogue]
+    else:
+        speakers = ["Narrator"]
+        chunks = split_text_into_chunks(text)
+    log(f"Split your script into {len(chunks)} slides")
+    if use_llm and llm is not None:
+        slides = scenes_for_narrations(llm, chunks, title, log=log, cancel=cancel)
+    else:
+        slides = [clean_slide({"narration": c, **heuristic_scene(c, i)}) for i, c in enumerate(chunks)]
+    for i, sl in enumerate(slides):
+        sl["speaker"] = dialogue[i][0] if dialogue else speakers[0]
+    return {"title": title, "topic": title, "description": "", "format": "narrator" if not dialogue else "cast",
+            "speakers": speakers, "slides": slides}

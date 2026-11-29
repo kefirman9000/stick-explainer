@@ -1,0 +1,89 @@
+{
+  "title": "How Compound Interest Quietly Makes People Rich",
+  "topic": "How compound interest works",
+  "description": "A plain-English explainer on compound interest, why starting early matters, and the traps that work against you.",
+  "slides": [
+    {
+      "section": "Intro",
+      "narration": "Imagine two friends. Both save the exact same amount of money every month. Thirty years later, one of them has almost twice as much as the other. Same paycheck, same habits. So what happened?",
+      "caption": "Same savings. Very different results.",
+      "figures": [
+        {"pose": "explain", "expression": "happy", "position": "left", "say": "I saved $200 a month!"},
+        {"pose": "shrug", "expression": "worried", "position": "right", "say": "Me too... so why?"}
+      ],
+      "props": [],
+      "image_prompt": "two friends comparing savings, one confused"
+    },
+    {
+      "section": "Intro",
+      "narration": "The answer is compound interest. It is one of the simplest ideas in money, and one of the most powerful. Once you see how it works, you will never look at saving the same way again.",
+      "caption": "The answer: compound interest",
+      "figures": [
+        {"pose": "point_up", "expression": "happy", "position": "center_left", "above": "lightbulb"}
+      ],
+      "props": [{"name": "chart_up", "position": "right", "label": "Growth"}],
+      "image_prompt": "person having an idea next to a rising chart"
+    },
+    {
+      "section": "Part 1: The basic idea",
+      "narration": "Here is the basic idea. When you save money, the bank or your investments pay you interest. With simple interest, you only ever earn on the money you put in. With compound interest, you also earn interest on your interest.",
+      "caption": "Interest... on your interest",
+      "figures": [
+        {"pose": "present", "expression": "happy", "position": "left"}
+      ],
+      "props": [{"name": "board", "position": "center_right", "label": "Simple: earn on what you put in\nCompound: earn on your earnings too\nThe gap grows every year"}],
+      "image_prompt": "teacher presenting a whiteboard"
+    },
+    {
+      "section": "Part 1: The basic idea",
+      "narration": "Picture it like a snowball rolling down a hill. At first it is tiny and barely picks anything up. But the bigger it gets, the more snow it grabs with every turn, and it keeps speeding up.",
+      "caption": "Like a snowball rolling downhill",
+      "figures": [
+        {"pose": "run", "expression": "laugh", "position": "left"}
+      ],
+      "props": [{"name": "mountain", "position": "right"}],
+      "image_prompt": "person running beside a mountain"
+    },
+    {
+      "section": "Part 2: Why time matters",
+      "narration": "That is why time matters more than almost anything else. Our first friend started at twenty-five. The second waited until thirty-five. Those extra ten years gave the snowball a lot more room to roll.",
+      "caption": "Starting 10 years earlier changes everything",
+      "figures": [
+        {"pose": "cheer", "expression": "laugh", "position": "left", "above": "money_bag"},
+        {"pose": "sad", "expression": "sad", "position": "right", "above": "hourglass"}
+      ],
+      "props": [],
+      "image_prompt": "happy early saver and sad late saver"
+    },
+    {
+      "section": "Part 2: Why time matters",
+      "narration": "A handy shortcut is the rule of seventy-two. Divide seventy-two by your yearly return, and you get roughly how many years it takes your money to double. At eight percent, that is about nine years.",
+      "caption": "The Rule of 72",
+      "figures": [
+        {"pose": "point", "expression": "happy", "position": "left"}
+      ],
+      "props": [{"name": "text", "position": "center_right", "label": "72 ÷ 8% ≈ 9 years"}],
+      "image_prompt": "person pointing at a formula"
+    },
+    {
+      "section": "Part 3: The dark side",
+      "narration": "But compounding works in both directions. Credit card debt compounds too, and usually at a much higher rate. Leave a balance unpaid and the same snowball starts rolling over you instead.",
+      "caption": "Debt compounds too",
+      "figures": [
+        {"pose": "scared", "expression": "surprised", "position": "left", "above": "exclamation"}
+      ],
+      "props": [{"name": "chart_down", "position": "center_right", "label": "Unpaid balance"}, {"name": "warning", "position": "far_right"}],
+      "image_prompt": "scared person looking at a debt chart"
+    },
+    {
+      "section": "Wrap-up",
+      "narration": "So the lesson is simple. Start early, even with small amounts. Be patient. And pay off high interest debt first. Let compounding work for you, not against you. Thanks for watching.",
+      "caption": "Start early. Stay patient. Kill debt.",
+      "figures": [
+        {"pose": "wave", "expression": "happy", "position": "center_left"}
+      ],
+      "props": [{"name": "trophy", "position": "right", "label": "Future you"}],
+      "image_prompt": "person waving goodbye next to a trophy"
+    }
+  ]
+}
