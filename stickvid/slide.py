@@ -379,7 +379,8 @@ def _photo(pen, d, img, x, cy, p, family, theme, S, W, show_credit=True):
     credit = str(p.get("_credit") or "")
     if credit and show_credit:  # in the photo's own bottom-right corner, like a printed photo credit
         fc = get_font(17 * S, family, False)
-        text = fit_credit(d, credit, fc, ph.width * 0.92 - 24 * S)
+        from .commons import short_credit
+        text = fit_credit(d, short_credit(credit), fc, ph.width * 0.92 - 24 * S)
         tw = d.textlength(text, font=fc)
         px1, py1 = x0 + border + ph.width, y0 + border + ph.height
         box = (int(px1 - tw - 24 * S), int(py1 - 30 * S), int(px1), int(py1))
@@ -390,10 +391,12 @@ def _photo(pen, d, img, x, cy, p, family, theme, S, W, show_credit=True):
     for tx in (x0 + fw * 0.2, x0 + fw * 0.8):  # tape
         d.polygon([(tx - 50 * S, y0 - 14 * S), (tx + 50 * S, y0 - 20 * S), (tx + 52 * S, y0 + 16 * S),
                    (tx - 48 * S, y0 + 22 * S)], fill="#f3e3a3")
-    label = p.get("label")
-    if label and label != p.get("query"):
-        fl = get_font(36 * S, family, True)
-        d.text((x0 + fw / 2, y0 + fh + 40 * S), str(label)[:50], font=fl, fill=theme["ink"], anchor="mm")
+    label = p.get("label") or p.get("_caption")
+    if label and label != p.get("query"):  # what the photo shows, under the frame like a printed caption
+        fl, lines, size = fit_text(d, str(label), family, fw, 2, int(34 * S), int(22 * S), bold=bool(p.get("label")))
+        lh = size * 1.2
+        for k, l in enumerate(lines):
+            d.text((x0 + fw / 2, y0 + fh + 30 * S + lh * (k + 0.5)), l, font=fl, fill=theme["ink"], anchor="mm")
 
 
 def _mix(a, b, t):
@@ -737,15 +740,19 @@ def _endscreen_boxes(d, theme, S, W):
 
 
 def fit_credit(d, credit, font, maxw):
-    """Shorten a credit to fit, cutting the author's name, never the license ("…, CC BY 4.0, via Wikimedia
-    Commons" stays whole — that part is what the license asks for)."""
+    """Shorten a credit to fit, cutting the author's name, never the license."""
     if d.textlength(credit, font=font) <= maxw:
         return credit
+    if " · " in credit:  # "Photo: Jane Doe · CC BY 4.0"
+        head, lic = credit.rsplit(" · ", 1)
+        while len(head) > 8 and d.textlength(head + "… · " + lic, font=font) > maxw:
+            head = head[:-1]
+        return head.rstrip() + "… · " + lic
     parts = credit.split(", ")
     if len(parts) >= 3:
         tail = ", " + ", ".join(parts[-2:])
         who = ", ".join(parts[:-2])
-        while who and d.textlength("Photo: " + who + "…" + tail, font=font) > maxw:
+        while who and d.textlength(who + "…" + tail, font=font) > maxw:
             who = who[:-1]
         return (who.rstrip() + "…" if who else "") + tail
     return credit

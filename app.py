@@ -1991,8 +1991,11 @@ class App(tk.Tk):
                                  "most one slide in", variable=self.wiki_on).pack(side="left")
         self.wiki_every = tk.IntVar(value=int(self.s.get("wiki_images_every", 2)))
         ttk.Spinbox(wr, from_=1, to=10, textvariable=self.wiki_every, width=3).pack(side="left", padx=4)
+        self.cap_photo_on = tk.BooleanVar(value=self.s.get("photo_captions", True))
+        ttk.Checkbutton(b, text="Caption under each photo saying what it shows (from its Wikimedia description)",
+                        variable=self.cap_photo_on).pack(anchor="w", pady=(2, 0))
         self.cred_on = tk.BooleanVar(value=self.s.get("credits_on_screen", True))
-        ttk.Checkbutton(b, text="Show each picture's credit in the corner of the photo (author and license)",
+        ttk.Checkbutton(b, text="Short credit in the corner of each photo (“Photo: Jane Doe · CC BY 4.0”; the full credit is in the description)",
                         variable=self.cred_on).pack(anchor="w", pady=(2, 0))
         self.sa_on = tk.BooleanVar(value=self.s.get("photo_allow_sa", False))
         ttk.Checkbutton(b, text="Also allow CC BY-SA (share-alike) pictures — more choice, but whether share-alike "
@@ -2808,6 +2811,7 @@ class App(tk.Tk):
             s["wiki_images"] = self.wiki_on.get()
             s["photo_allow_sa"] = self.sa_on.get()
             s["credits_on_screen"] = self.cred_on.get()
+            s["photo_captions"] = self.cap_photo_on.get()
             try:
                 s["wiki_images_every"] = max(1, int(self.wiki_every.get()))
             except (tk.TclError, ValueError):

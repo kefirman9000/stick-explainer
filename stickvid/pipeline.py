@@ -34,6 +34,7 @@ DEFAULTS = {
     "wiki_images": True,          # pictures from the topic's Wikipedia article (free for monetized videos only)
     "wiki_images_every": 2,       # at most one slide in N gets one
     "photo_allow_sa": False,      # also allow CC BY-SA pictures (off: public domain, CC0, CC BY only)
+    "photo_captions": True,       # a short caption under each photo saying what it shows
     "credits_on_screen": True,    # each picture's credit in the corner of the photo itself
     "open_question": False, "no_filler": True,   # start with a question; drop "stay tuned" lines
     "emphasis": True, "analogies": True, "recap": True, "kinetic": True,
@@ -197,6 +198,7 @@ def add_article_pictures(project, slides, s, out_dir, credits, log=print):
             continue
         keep = [p for p in slides[i].get("props") or [] if p.get("_part") == 2]
         slides[i]["props"] = [{"name": "photo", "query": img["file"], "_path": path, "_credit": img["credit"],
+                               "_caption": img.get("caption", "") if s.get("photo_captions", True) else "",
                                "_auto": True}] + keep
         credits.append(f"{img['file']}: {img['credit']} {img['page']}".strip())
         n += 1
@@ -355,6 +357,9 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
                 path, credit, page = fetch_photo(p["query"], os.path.join(out_dir, "photos"), log)
                 if path:
                     p["_path"], p["_credit"] = path, credit
+                    if not p.get("label") and s.get("photo_captions", True):
+                        from .commons import LAST_CAPTION
+                        p["_caption"] = LAST_CAPTION.get(p["query"], "")
                     credits.append(f"{p['query']}: {credit} {page}".strip())
         sl["props"] = [p for p in sl["props"] if p.get("name") != "photo" or p.get("_path")]
     if s.get("real_pictures") and s.get("wiki_images", True) and not project.get("own_script"):

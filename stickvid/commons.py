@@ -31,6 +31,50 @@ def license_ok(lic, meta=None, allow_sa=None):
     return not any(w in restr for w in ("personality", "trademark", "insignia"))
 
 
+CAMERA_NAME = re.compile(r"^(img|dsc|dscn|dscf|p\d|pict|photo|image|file|sam|gopr|dji|pxl)[\s_-]*\d+", re.I)
+
+
+def caption_from(meta, file_title=""):
+    """A short plain caption for a picture ("The Colosseum at sunset"), from its Commons description,
+    its object name or its file name. '' when nothing readable is there."""
+    def clean(t):
+        t = _strip(t)
+        t = re.sub(r"^(english|en|deutsch|français|español)\s*[:\-–]\s*", "", t, flags=re.I)
+        t = re.split(r"(?<=[.!?;])\s|\s[—–]\s|\n", t)[0].strip().rstrip(".;:,")
+        t = re.sub(r"\s*\((?:[^()]*\d{4}[^()]*|cropped|crop|edited|retouched)\)\s*", " ", t, flags=re.I).strip()
+        if len(t) > 70:
+            t = t[:70].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+        return t
+    name = re.sub(r"\.(jpe?g|png|tiff?|webp)$", "", (file_title or "").replace("File:", ""), flags=re.I)
+    name = re.sub(r"[_]+", " ", name)
+    name = re.sub(r"\b(19|20)\d{2}[-_ ]?\d{0,2}[-_ ]?\d{0,2}\b|\b\d{3,}\b", "", name)
+    name = re.sub(r"\b(jan(uary|vier)?|feb(ruary)?|f[eé]vrier|mar(ch|s|zo)?|apr(il)?|avril|may|mai|june?|juin|"
+                  r"july?|juillet|aug(ust)?|ao[uû]t|sep(t|tember)?|oct(ober)?|nov(ember)?|dec(ember)?|d[eé]cembre)\b",
+                  "", name, flags=re.I)
+    name = re.sub(r"\b(edit(ed)?|crop(ped)?|retouch(ed)?|rotated|restored|final|hdr|pano(rama)?|v\d+|\d+px)\b", "",
+                  name, flags=re.I)
+    name = re.sub(r"\s{2,}", " ", name).strip(" -,")
+    for cand in (meta.get("ObjectName", {}).get("value", ""), meta.get("ImageDescription", {}).get("value", ""),
+                 name):
+        t = clean(cand)
+        if t and not CAMERA_NAME.match(t) and re.search(r"[A-Za-z]{3}", t) and len(t.split()) <= 14 and (
+                len(t.split()) >= 2 or len(t) >= 6) and t.lower() not in ("img", "dsc", "image", "photo", "file",
+                                                                         "picture", "untitled"):
+            return t[0].upper() + t[1:]
+    return ""
+
+
+def short_credit(credit):
+    """'Jane Doe, CC BY 4.0, via Wikimedia Commons' -> 'Photo: Jane Doe · CC BY 4.0' (the full line stays in the
+    description)."""
+    parts = [x.strip() for x in str(credit or "").split(", ")]
+    if parts and parts[-1].lower().startswith("via "):
+        parts = parts[:-1]
+    if len(parts) >= 2:
+        return f"Photo: {', '.join(parts[:-1])} · {parts[-1]}"
+    return f"Photo: {credit}" if credit else ""
+
+
 def credit_line(meta, lic):
     artist = _strip((meta.get("Artist") or {}).get("value", "")) or "Unknown author"
     if len(artist) > 60:
@@ -63,18 +107,24 @@ def search(query, limit=12):
             continue
         credit = credit_line(meta, lic)
         out.append({"title": p.get("title", ""), "url": ii.get("thumburl") or ii.get("url"),
-                    "page": ii.get("descriptionurl", ""), "credit": credit, "license": lic})
+                    "page": ii.get("descriptionurl", ""), "credit": credit, "license": lic,
+                    "caption": caption_from(meta, p.get("title", ""))})
     return out
 
 
+LAST_CAPTION = {}  # query -> caption of the picture fetch_photo picked
+
+
 def fetch_photo(query, folder, log=print):
-    """Download the best match for a query. Returns (path, credit, page url) or (None, None, None)."""
+    """Download the best match for a query. Returns (path, credit, page url) or (None, None, None).
+    The picture's caption is in LAST_CAPTION[query]."""
     os.makedirs(folder, exist_ok=True)
     key = hashlib.sha1((query.lower() + ("|sa" if ALLOW_SA else "")).encode()).hexdigest()[:12]
     meta_path = os.path.join(folder, key + ".txt")
     img_path = os.path.join(folder, key + ".jpg")
     if os.path.isfile(img_path) and os.path.isfile(meta_path):
-        credit, page = (open(meta_path, encoding="utf-8").read().split("\n") + [""])[:2]
+        credit, page, cap = (open(meta_path, encoding="utf-8").read().split("\n") + ["", ""])[:3]
+        LAST_CAPTION[query] = cap
         return img_path, credit, page
     try:
         hits = search(query)
@@ -89,7 +139,8 @@ def fetch_photo(query, folder, log=print):
             im = Image.open(io.BytesIO(data)).convert("RGB")
             im.save(img_path, quality=92)
             with open(meta_path, "w", encoding="utf-8") as f:
-                f.write(h["credit"] + "\n" + h["page"])
+                f.write(h["credit"] + "\n" + h["page"] + "\n" + h.get("caption", ""))
+            LAST_CAPTION[query] = h.get("caption", "")
             return img_path, h["credit"], h["page"]
         except Exception:
             continue
@@ -166,6 +217,7 @@ def article_images(title, lang="en", limit=40):
             name = re.sub(r"\.(jpe?g|png)$", "", f, flags=re.I).replace("_", " ")
             out.append({"file": f, "url": ii.get("thumburl") or ii.get("url"), "page": ii.get("descriptionurl", ""),
                         "credit": credit_line(meta, lic), "words": f"{name} {desc}", "w": w, "h": h,
+                        "caption": caption_from(meta, f),
                         "lead": f == lead})
     return out
 
