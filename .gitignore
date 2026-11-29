@@ -9,3 +9,4 @@ music/*
 !music/README.txt
 fonts/*
 !fonts/README.txt
+crash.log

@@ -26,24 +26,29 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
 - **Editing:** edit any slide's narration, caption, speaker or scene before rendering. Re-renders only redo the slides you changed.
 - **⟳ Update button:** pulls the newest version from GitHub. Your settings, projects and voices are kept.
 
-## Install (Windows)
+## How to use it (Windows)
 
-1. Install **Python 3.10-3.13** from python.org and tick *Add python.exe to PATH*.
-2. Install **Ollama** from ollama.com and pull a model, e.g. `ollama pull qwen2.5:14b` (or `gemma3:12b`, `llama3.1:8b`). Bigger models write better long scripts.
-3. Double-click **install.bat**, then **run.bat**. Use **run_debug.bat** if you want to see errors in a console.
-4. Optional: **install_voice_clone.bat** for voice cloning (about 4 GB, uses PyTorch for CUDA 12.8 so RTX 50-series cards work).
+1. On GitHub, click **Code → Download ZIP**, then unzip it anywhere (for example, your Desktop).
+2. Double-click **Start Stick Explainer.bat**.
+   - The first time, it installs everything by itself, including Python and Ollama if you don't have them (say **Y** when it asks). Just wait.
+   - After that, the same file opens the app straight away.
+3. In the **★ Easy** tab, type a topic (or paste a Wikipedia link or an article), choose how long, and press **🎬 Make my video**.
 
-Kokoro downloads its model (~330 MB) the first time you use it. Piper voices download one at a time (~64 MB each).
+That's all. The video opens by itself when it's done.
 
-## Quick start
+- The first video takes longer, because the AI writer (about 4.7 GB) and the voice (about 330 MB) download once. Ollama is started for you, and a model is downloaded automatically if you don't have one.
+- Stuck? Double-click **Troubleshoot (shows errors).bat** to see what's wrong. If the app ever closes by itself, the reason is saved in `crash.log`.
+- Optional: **install_voice_clone.bat** adds voice cloning (about 4 GB, works on RTX 50-series cards).
 
-1. **Script tab:** choose a topic, link or article, set the length, format and host names, pick your Ollama model, then press **Write script**.
-2. **Slides tab:** check and edit the slides. **Preview** redraws a slide and **▶ Hear this slide** plays it.
-3. **Voice tab:** pick a voice for each host, a style and a speed.
-4. **Look tab:** pick a theme, font, accent color and wobble, and choose whether ComfyUI draws the pictures.
-5. **Render tab:** optionally add music, then press **Render video**. Output goes to `projects/<title>/`.
+## More control (the other tabs)
 
-Press **Load sample** in the toolbar to try a ready-made 2-minute script without Ollama.
+1. **Script:** start from a topic (with 💡 idea suggestions or 📈 Wikipedia most-read), a link, a pasted article, or your own script. Choose 1-3 hosts and the Ollama model.
+2. **Slides:** edit narration, captions, speakers and scenes. **Preview** redraws a slide and **▶** plays it.
+3. **Voice:** pick a voice for each host, a style, and a speed; add premium keys or a cloning sample.
+4. **Look:** choose a theme, font, accent and wobble, and whether ComfyUI draws the pictures.
+5. **Render:** add music, burn in subtitles, and choose the encoder.
+
+Press **Load sample** in the toolbar to try a ready-made script without Ollama.
 
 ## ComfyUI pictures (optional)
 

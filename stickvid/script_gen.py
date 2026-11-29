@@ -73,6 +73,78 @@ class Ollama:
         r.raise_for_status()
         return [m["name"] for m in r.json().get("models", [])]
 
+    def is_up(self):
+        try:
+            requests.get(self.url + "/api/tags", timeout=3).raise_for_status()
+            return True
+        except Exception:
+            return False
+
+    def ensure_running(self, log=print, wait=25):
+        """Start Ollama in the background if it's installed but not running."""
+        import os
+        import shutil
+        import subprocess
+        import sys
+        import time
+        if self.is_up():
+            return True
+        exe = shutil.which("ollama") or os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Ollama",
+                                                     "ollama.exe")
+        if not exe or not os.path.isfile(exe):
+            raise OllamaError("Ollama isn't installed. Run 'Start Stick Explainer.bat' again and say Y when it "
+                              "offers to install Ollama, or get it from ollama.com.")
+        log("Starting Ollama…")
+        subprocess.Popen([exe, "serve"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=0x08000000 if sys.platform == "win32" else 0)
+        for _ in range(wait * 2):
+            time.sleep(0.5)
+            if self.is_up():
+                return True
+        raise OllamaError("Ollama didn't start. Open the Ollama app from the Start menu, then try again.")
+
+    def pull(self, model, log=print, cancel=None):
+        """Download a model through Ollama, logging progress."""
+        log(f"Downloading the AI writer model {model} (one time, a few GB)…")
+        with requests.post(self.url + "/api/pull", json={"model": model, "stream": True}, stream=True,
+                           timeout=None) as r:
+            r.raise_for_status()
+            last = -10
+            for line in r.iter_lines():
+                if cancel and cancel():
+                    raise OllamaError("Cancelled")
+                if not line:
+                    continue
+                j = json.loads(line)
+                if j.get("error"):
+                    raise OllamaError("Model download failed: " + j["error"])
+                if j.get("total") and j.get("completed") is not None:
+                    pct = int(j["completed"] * 100 / j["total"])
+                    if pct >= last + 10:
+                        last = pct
+                        log(f"  {model}: {pct}%")
+        log(f"{model} is ready")
+
+    def auto_model(self, preferred="", log=print, cancel=None, default="qwen2.5:7b"):
+        """Pick a good installed model, or download the default one if there are none."""
+        self.ensure_running(log)
+        models = self.list_models()
+        if preferred and preferred in models:
+            self.model = preferred
+            return self.model
+        for key in ("qwen2.5", "qwen3", "gemma3", "llama3", "mistral"):
+            hit = [m for m in models if key in m and "embed" not in m]
+            if hit:
+                self.model = hit[0]
+                return self.model
+        usable = [m for m in models if "embed" not in m]
+        if usable:
+            self.model = usable[0]
+            return self.model
+        self.pull(default, log, cancel)
+        self.model = default
+        return self.model
+
     def chat_json(self, system, user, retries=3, log=print, cancel=None):
         last = None
         for attempt in range(retries):

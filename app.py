@@ -99,6 +99,9 @@ class App(tk.Tk):
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=8, pady=(0, 4))
         self._build_script_tab()
+        self._build_easy_tab()
+        self.nb.insert(0, self.tab_easy)
+        self.nb.select(self.tab_easy)
         self._build_slides_tab()
         self._build_voice_tab()
         self._build_look_tab()
@@ -218,10 +221,174 @@ class App(tk.Tk):
         ver = updater.local_version().get("commit", "")[:7]
         ttk.Label(tb, text=f"v {ver or 'dev'}", foreground="#888").pack(side="right", padx=8)
 
+    # ------------------------------------------------------------ tab 0: easy
+    EASY_VOICES = {
+        "Heart — woman, American": "kokoro:af_heart", "Michael — man, American": "kokoro:am_michael",
+        "Emma — woman, British": "kokoro:bf_emma", "George — man, British": "kokoro:bm_george",
+        "Bella — woman, American": "kokoro:af_bella", "Fenrir — man, American": "kokoro:am_fenrir",
+    }
+    EASY_PARTNER = {"kokoro:af_heart": "kokoro:am_michael", "kokoro:am_michael": "kokoro:af_heart",
+                    "kokoro:bf_emma": "kokoro:bm_george", "kokoro:bm_george": "kokoro:bf_emma",
+                    "kokoro:af_bella": "kokoro:am_fenrir", "kokoro:am_fenrir": "kokoro:af_bella"}
+
+    def _build_easy_tab(self):
+        f = ttk.Frame(self.nb, padding=20)
+        self.nb.add(f, text="★  Easy")
+        self.tab_easy = f
+        ttk.Label(f, text="What should the video be about?", font=("Segoe UI", 16, "bold")).pack(anchor="w")
+        ttk.Label(f, text="Type a topic  ·  or paste a Wikipedia link  ·  or paste a whole article. "
+                          "The app figures out which one it is.", foreground="#555",
+                  font=("Segoe UI", 10)).pack(anchor="w", pady=(2, 8))
+        self.easy_text = tk.Text(f, height=7, wrap="word", font=("Segoe UI", 12), undo=True)
+        self.easy_text.pack(fill="x")
+        ir = ttk.Frame(f)
+        ir.pack(fill="x", pady=6)
+        ttk.Button(ir, text="🎲  Give me an idea", command=self.easy_idea).pack(side="left")
+        ttk.Button(ir, text="Clear", command=lambda: self.easy_text.delete("1.0", "end")).pack(side="left",
+                                                                                              padx=6)
+        self.easy_kind = tk.StringVar(value="")
+        ttk.Label(ir, textvariable=self.easy_kind, foreground="#2a7").pack(side="left", padx=12)
+        self.easy_text.bind("<KeyRelease>", lambda e: self._easy_detect())
+        self.easy_text.bind("<<Paste>>", lambda e: self.after(50, self._easy_detect))
+
+        o = ttk.Frame(f)
+        o.pack(fill="x", pady=12)
+        big = ("Segoe UI", 11)
+        ttk.Label(o, text="How long?", font=big).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.easy_len = tk.StringVar(value=f"{self.s.get('minutes', 10)} minutes")
+        ttk.Combobox(o, textvariable=self.easy_len, state="readonly", width=14, font=big,
+                     values=[f"{m} minutes" for m in (3, 5, 10, 15, 20, 30, 45, 60)]).grid(row=0, column=1,
+                                                                                         sticky="w")
+        ttk.Label(o, text="Who talks?", font=big).grid(row=0, column=2, sticky="w", padx=(30, 8))
+        self.easy_fmt = tk.StringVar(value="One narrator")
+        ttk.Combobox(o, textvariable=self.easy_fmt, state="readonly", width=16, font=big,
+                     values=["One narrator", "Two hosts chatting"]).grid(row=0, column=3, sticky="w")
+        ttk.Label(o, text="Voice", font=big).grid(row=0, column=4, sticky="w", padx=(30, 8))
+        self.easy_voice = tk.StringVar(value=next(iter(self.EASY_VOICES)))
+        ttk.Combobox(o, textvariable=self.easy_voice, state="readonly", width=26, font=big,
+                     values=list(self.EASY_VOICES)).grid(row=0, column=5, sticky="w")
+        ttk.Button(o, text="▶", width=3, command=lambda: self._speak(
+            "Hi! This is how I'll sound in your video.", self.EASY_VOICES.get(self.easy_voice.get()))).grid(
+            row=0, column=6, padx=6)
+
+        b = ttk.Frame(f)
+        b.pack(fill="x", pady=10)
+        style = ttk.Style(self)
+        style.configure("Huge.TButton", font=("Segoe UI", 15, "bold"), padding=14)
+        ttk.Button(b, text="🎬  Make my video", style="Huge.TButton", command=self.easy_make).pack(side="left")
+        ttk.Button(b, text="Stop", command=self.stop).pack(side="left", padx=10)
+        self.easy_open = ttk.Button(b, text="📂  Open my video", command=self.open_output)
+        self.easy_step = tk.StringVar(value="")
+        ttk.Label(f, textvariable=self.easy_step, font=("Segoe UI", 12)).pack(anchor="w", pady=(4, 4))
+        self.easy_bar = ttk.Progressbar(f, mode="determinate", maximum=1000)
+        self.easy_bar.pack(fill="x")
+        ttk.Label(f, text="That's it. The other tabs are optional, for editing slides, more voices and looks.\n"
+                          "The first video takes longer: the AI writer and the voice download once.",
+                  foreground="#777").pack(anchor="w", pady=(14, 0))
+
+    def _easy_kind(self, text):
+        if sources.is_url(text):
+            return "link", "✓ Link: the video will be based on that page"
+        if script_gen.word_count(text) > 250:
+            return "article", f"✓ Article ({script_gen.word_count(text):,} words): the video will use its facts"
+        if text:
+            return "topic", "✓ Topic"
+        return "", ""
+
+    def _easy_detect(self):
+        self.easy_kind.set(self._easy_kind(self.easy_text.get("1.0", "end").strip())[1])
+
+    def easy_idea(self):
+        url = self.ollama_url.get().strip()
+        cached = getattr(self, "_easy_ideas", [])
+
+        def work():
+            import random
+            if not cached:
+                llm = script_gen.Ollama(url)
+                llm.auto_model(self.model_var.get().strip(), log=self.log, cancel=self.cancel_flag.is_set)
+                cached.extend(script_gen.suggest_topics(llm, self.niche_var.get().strip(), 12, log=self.log))
+            random.shuffle(cached)
+            return cached.pop() if cached else None
+
+        def done(idea):
+            self._easy_ideas = cached
+            if idea:
+                self.easy_text.delete("1.0", "end")
+                self.easy_text.insert("1.0", idea["title"])
+                self._easy_detect()
+                self.easy_kind.set(f"✓ Topic  —  {idea.get('hook', '')}")
+        self.run_bg("Thinking of an idea", work, done)
+
+    def easy_make(self):
+        text = self.easy_text.get("1.0", "end").strip()
+        if not text:
+            messagebox.showinfo("Stick Explainer", "Type a topic first (or press 🎲 Give me an idea).")
+            return
+        kind, _ = self._easy_kind(text)
+        minutes = int(self.easy_len.get().split()[0])
+        duo = self.easy_fmt.get().startswith("Two")
+        v1 = self.EASY_VOICES.get(self.easy_voice.get(), "kokoro:af_heart")
+        self.s.update(voice=v1, voice2=self.EASY_PARTNER.get(v1, "kokoro:am_michael"))
+        self.rebuild_voice_list()
+        self._collect_settings()
+        self.save_settings()
+        settings = copy.deepcopy(self.s)
+        hosts = ["Alex", "Sam"] if duo else ["Narrator"]
+        url, pref = self.ollama_url.get().strip(), self.model_var.get().strip()
+        aud, tone = self.aud_var.get(), self.tone_var.get()
+        cancel = self.cancel_flag.is_set
+        self.easy_open.pack_forget()
+
+        def step(msg):
+            self.q.put(("call", lambda: self.easy_step.set(msg)))
+
+        def prog(frac, msg=None):
+            self.progress(frac, msg)
+            self.q.put(("call", lambda: self.easy_bar.configure(value=int(frac * 1000))))
+
+        def work():
+            step("Step 1 of 3 — getting the AI writer ready…")
+            llm = script_gen.Ollama(url)
+            model = llm.auto_model(pref, log=self.log, cancel=cancel)
+            self.q.put(("call", lambda: self.model_var.set(model)))
+            src, topic = None, text
+            if kind == "link":
+                step("Step 1 of 3 — reading the page…")
+                src = sources.load_source(text)
+                topic = src["title"]
+            elif kind == "article":
+                src = sources.from_pasted(text)
+                topic = src["title"]
+            step(f"Step 2 of 3 — writing a {minutes}-minute script about “{topic[:60]}”…")
+            proj = script_gen.generate_project(llm, topic, minutes, aud, tone, "", log=self.log,
+                                               progress=lambda p: prog(0.35 * p), cancel=cancel, source=src,
+                                               fmt="duo" if duo else "narrator", speakers=hosts)
+            folder = os.path.join(PROJECTS_DIR, slugify(proj["title"]))
+            self.q.put(("call", lambda: self.set_project(proj, folder)))
+            step("Step 3 of 3 — drawing slides, recording the voice and making the video…")
+            res = render_project(proj, settings, folder, log=self.log,
+                                 progress=lambda f, m=None: prog(0.35 + 0.65 * f, m), cancel=cancel)
+            res["folder"] = folder
+            return res
+
+        def done(res):
+            if not res:
+                self.easy_step.set("Stopped or something went wrong — see the message, then try again.")
+                return
+            self.project_dir = res["folder"]
+            self.easy_step.set(f"✅ Done! Your {fmt_ts(res['duration'])} video is ready.")
+            self.easy_open.pack(side="left", padx=10)
+            open_path(res["video"])
+        self.easy_step.set("Starting…")
+        self.easy_bar.configure(value=0)
+        self.run_bg("Making your video", work, done)
+
     # ------------------------------------------------------------ tab 1: script
     def _build_script_tab(self):
         f = ttk.Frame(self.nb, padding=10)
         self.nb.add(f, text="1  Script")
+        self.tab_script = f
         self.mode = tk.StringVar(value="topic")
         top = ttk.Frame(f)
         top.pack(fill="x")
@@ -362,15 +529,17 @@ class App(tk.Tk):
                                     "turns it into a script of the length you choose, using only its facts.")
 
     def _llm(self):
-        model = self.model_var.get().strip()
-        if not model:
-            raise RuntimeError("Pick an Ollama model first (press Refresh; is Ollama running?).")
-        return script_gen.Ollama(self.ollama_url.get().strip(), model)
+        llm = script_gen.Ollama(self.ollama_url.get().strip())
+        model = llm.auto_model(self.model_var.get().strip(), log=self.log, cancel=self.cancel_flag.is_set)
+        self.q.put(("call", lambda: self.model_var.set(model)))
+        return llm
 
     def refresh_models(self):
         def safe():
             try:
-                return script_gen.Ollama(self.ollama_url.get().strip()).list_models()
+                llm = script_gen.Ollama(self.ollama_url.get().strip())
+                llm.ensure_running(self.log)
+                return llm.list_models()
             except Exception as e:
                 self.log(f"Ollama not reachable at {self.ollama_url.get()} ({e.__class__.__name__}). "
                          "Start Ollama, then press Refresh.")
@@ -494,7 +663,7 @@ class App(tk.Tk):
                 return
             self.set_project(proj, os.path.join(PROJECTS_DIR, slugify(proj["title"])))
             self.save_project(quiet=True)
-            self.nb.select(1)
+            self.nb.select(self.tab_slides)
 
         self.save_settings()
         self.run_bg("Writing script", work, done)
@@ -503,6 +672,7 @@ class App(tk.Tk):
     def _build_slides_tab(self):
         f = ttk.Frame(self.nb, padding=8)
         self.nb.add(f, text="2  Slides")
+        self.tab_slides = f
         left = ttk.Frame(f)
         left.pack(side="left", fill="y")
         self.slide_list = tk.Listbox(left, width=46, activestyle="none", font=("Segoe UI", 9),
@@ -714,6 +884,7 @@ class App(tk.Tk):
     def _build_voice_tab(self):
         f = ttk.Frame(self.nb, padding=12)
         self.nb.add(f, text="3  Voice")
+        self.tab_voice = f
         v = ttk.LabelFrame(f, text="Narrator", padding=10)
         v.pack(fill="x")
         self.voice_labels = [tk.StringVar(), tk.StringVar(), tk.StringVar()]
@@ -842,6 +1013,7 @@ class App(tk.Tk):
     def _build_look_tab(self):
         f = ttk.Frame(self.nb, padding=12)
         self.nb.add(f, text="4  Look")
+        self.tab_look = f
         a = ttk.LabelFrame(f, text="Slides", padding=10)
         a.pack(fill="x")
         self.theme_var = tk.StringVar(value=self.s["theme"])
@@ -869,7 +1041,7 @@ class App(tk.Tk):
         ttk.Checkbutton(a, text="Show caption headline", variable=self.cap_on).grid(row=4, column=1, sticky="w")
         ttk.Checkbutton(a, text="Show section name", variable=self.sec_on).grid(row=5, column=1, sticky="w")
         ttk.Checkbutton(a, text="Ground line", variable=self.ground_on).grid(row=6, column=1, sticky="w")
-        ttk.Button(a, text="Preview current slide", command=lambda: (self.nb.select(1), self.preview_slide())
+        ttk.Button(a, text="Preview current slide", command=lambda: (self.nb.select(self.tab_slides), self.preview_slide())
                    ).grid(row=7, column=1, sticky="w", pady=6)
 
         b = ttk.LabelFrame(f, text="Pictures", padding=10)
@@ -910,6 +1082,7 @@ class App(tk.Tk):
     def _build_render_tab(self):
         f = ttk.Frame(self.nb, padding=12)
         self.nb.add(f, text="5  Render")
+        self.tab_render = f
         a = ttk.LabelFrame(f, text="Sound and output", padding=10)
         a.pack(fill="x")
         self.music_var = tk.StringVar(value=self.s.get("music_path", ""))
@@ -966,7 +1139,7 @@ class App(tk.Tk):
                     open_path(os.path.dirname(res["video"]))
             elif res and res.get("images"):
                 open_path(os.path.dirname(res["images"][0]))
-        self.nb.select(4)
+        self.nb.select(self.tab_render)
         self.run_bg("Rendering", work, done)
 
     def open_output(self):
@@ -1020,7 +1193,7 @@ class App(tk.Tk):
         self.set_project({"title": "Untitled", "topic": "", "description": "", "speakers": ["Narrator"],
                           "slides": []},
                          os.path.join(PROJECTS_DIR, "untitled"))
-        self.nb.select(0)
+        self.nb.select(self.tab_script)
 
     def save_project(self, quiet=False):
         if not self.project:
@@ -1052,7 +1225,7 @@ class App(tk.Tk):
 
     def load_sample(self):
         self.load_project(os.path.join(APP_DIR, "examples", "sample_project.json"))
-        self.nb.select(1)
+        self.nb.select(self.tab_slides)
 
     # ------------------------------------------------------------ updates
     def check_updates(self, quiet=False):
@@ -1091,4 +1264,16 @@ class App(tk.Tk):
 
 
 if __name__ == "__main__":
-    App().mainloop()
+    try:
+        App().mainloop()
+    except Exception:
+        err = traceback.format_exc()
+        with open(os.path.join(APP_DIR, "crash.log"), "w", encoding="utf-8") as fh:
+            fh.write(err)
+        try:
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showerror("Stick Explainer", "The app hit a problem and has to close.\n\n"
+                                 + err[-900:] + "\n\nThis was saved to crash.log in the app folder.")
+        except Exception:
+            pass
