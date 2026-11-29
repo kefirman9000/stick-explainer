@@ -254,6 +254,60 @@ BIG_PANELS = ("board", "whiteboard", "list", "chart", "photo", "steps", "cycle",
               "quote", "compare", "pros_cons", "pyramid", "definition")
 
 
+def balanced_positions(figures, props, W, fig_xs, prop_xs):
+    """A steady, balanced layout: figures on the left every time (no flipping between slides), the graphic
+    toward the middle, big charts and diagrams using the free width. Returns (fig_xs, prop_xs, wide panel?)."""
+    nf, npr = len(figures), len(props)
+    names = [(p.get("name") or "").lower() for p in props]
+    big = [i for i, n in enumerate(names) if n in BIG_PANELS or _is_diagram(n)]
+    part2 = [i for i, p in enumerate(props) if p.get("_part") == 2]
+    X = lambda f: f * W  # noqa: E731
+    if nf > 2 or npr > 3:
+        return fig_xs, prop_xs, not figures
+    if part2:  # question on the left, answer on the right
+        fx = [X(0.11), X(0.25)][:nf]
+        p1 = [i for i in range(npr) if i not in part2]
+        xs = [0.0] * npr
+        big2 = any(i in big for i in part2)
+        for k, i in enumerate(p1):
+            xs[i] = X(0.27 if big2 else ([0.37, 0.24][k] if len(p1) <= 2 else 0.3))
+        slots2 = [0.70] if len(part2) == 1 else [0.62, 0.84]
+        for k, i in enumerate(part2):
+            xs[i] = X(0.68 if i in big else slots2[min(k, len(slots2) - 1)])
+        return fx, xs, False
+    if big:
+        others = [i for i in range(npr) if i not in big[:1]]
+        xs = [0.0] * npr
+        if nf == 0:
+            xs[big[0]] = X(0.5)
+            for k, i in enumerate(others):
+                xs[i] = X([0.12, 0.88][k % 2])
+            return [], xs, True
+        if nf == 1:
+            xs[big[0]] = X(0.6)
+            for i in others:
+                xs[i] = X(0.27)
+            return [X(0.11)], xs, True
+        xs[big[0]] = X(0.5)
+        for i in others:
+            xs[i] = X(0.5)
+        return [X(0.11), X(0.89)], xs, False
+    if nf == 0:
+        xs = {1: [0.5], 2: [0.33, 0.67], 3: [0.2, 0.5, 0.8]}.get(npr, [])
+        return [], [X(v) for v in xs], True
+    if nf == 1:
+        f, xs = {0: (0.5, []), 1: (0.36, [0.64]), 2: (0.5, [0.22, 0.78]), 3: (0.4, [0.15, 0.66, 0.86])}[npr]
+        return [X(f)], [X(v) for v in xs], False
+    f, xs = {0: ([0.3, 0.7], []), 1: ([0.24, 0.76], [0.5]), 2: ([0.2, 0.8], [0.42, 0.58]),
+             3: ([0.15, 0.85], [0.33, 0.5, 0.67])}[npr]
+    return [X(v) for v in f], [X(v) for v in xs], False
+
+
+def _is_diagram(name):
+    from .diagrams import resolve
+    return bool(resolve(name))
+
+
 def _num(v):
     try:
         return float(str(v).replace(",", "").replace("%", "").replace("$", "").strip())
@@ -344,6 +398,12 @@ def reveal_items(slide):
             if isinstance(it, dict):
                 words |= {str(it.get("label", "")).lower()}
         items.append({"id": ("prop", i), "words": sorted(w for w in words if w), "order": 0})
+    if slide.get("_part2_at"):
+        items.append({"id": ("part", 2), "words": [], "order": 0, "at": int(slide["_part2_at"])})
+        for it in items:
+            pid = it["id"]
+            if pid[0] == "prop" and props[pid[1]].get("_part") == 2:
+                it["after_part"] = True
     for fi, f in enumerate([f for f in (slide.get("figures") or []) if isinstance(f, dict)][:4]):
         for k in ("above", "holding"):
             v = resolve_prop(f.get(k))
@@ -385,7 +445,10 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
     pen = Pen(d, width=11 * S, color=theme["ink"], wobble=style.get("wobble", 1.0), seed=seed, bg=theme["bg"])
     font_fn = lambda size, bold=False: get_font(size, family, bold)
 
+    hidden = anim.get("hidden") or set()
     caption = (slide.get("caption") or "").strip()
+    if slide.get("caption2") and ("part", 2) not in hidden:
+        caption = str(slide["caption2"]).strip()  # a question-and-answer slide, after the answer starts
     section = (slide.get("section") or "").strip()
     show_caption = style.get("show_captions", True) and caption
 
@@ -465,10 +528,14 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
     fig_xs = place(figures, fig_defaults)
     prop_defaults = ["right", "left", "center", "far_right"] if figures else ["center", "left", "right", "far_left"]
     prop_xs = place(props, prop_defaults)
+    panel_wide = not figures
+    if style.get("balanced", True):
+        fig_xs, prop_xs, panel_wide = balanced_positions(figures, props, W, fig_xs, prop_xs)
 
     # ---------- props (behind figures)
-    hidden = anim.get("hidden") or set()
     for pi, (p, x) in enumerate(zip(props, prop_xs)):
+        if p.get("_part") == 2 and ("part", 2) in hidden:
+            continue
         name = (p.get("name") or "").strip().lower()
         label = p.get("label") or ""
         if name in ("board", "whiteboard", "list"):
@@ -480,11 +547,11 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
         from . import diagrams
         grow = (anim.get("grow") or {}).get(("prop", pi), 1.0)
         if diagrams.resolve(name):
-            diagrams.draw(pen, d, x, 590 * S, p, family, theme, S, W, wide=not figures, t=grow)
+            diagrams.draw(pen, d, x, 590 * S, p, family, theme, S, W, wide=panel_wide, t=grow)
             continue
         if name == "chart":
             from .charts import draw_chart
-            draw_chart(pen, d, x, 590 * S, p, family, theme, S, W, wide=not figures, t=grow)
+            draw_chart(pen, d, x, 590 * S, p, family, theme, S, W, wide=panel_wide, t=grow)
             continue
         if name == "logo":
             try:

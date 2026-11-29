@@ -41,7 +41,14 @@ def reveal_schedule(slide, speech_dur):
     text = (slide.get("narration") or "").lower()
     L = max(1, len(text))
     out, unmatched = [], 0
+    part_t = None
+    if any(it.get("at") is not None for it in items):
+        at = next(it["at"] for it in items if it.get("at") is not None)
+        part_t = max(0.25, speech_dur * at / L - 0.1)
     for it in items:
+        if it.get("at") is not None:
+            out.append([part_t, it["id"]])
+            continue
         best = None
         for w in it["words"]:
             if not w:
@@ -54,7 +61,12 @@ def reveal_schedule(slide, speech_dur):
         else:
             t = speech_dur * min(0.7, 0.08 + 0.18 * unmatched)
             unmatched += 1
-        out.append([max(0.25, min(t, speech_dur * 0.85)), it["id"]])
+        t = max(0.25, min(t, speech_dur * 0.85))
+        if part_t is not None and it.get("after_part"):
+            t = max(t, part_t + 0.3)  # the answer's graphic comes with the answer, never before
+        elif part_t is not None and best is not None and t > part_t:
+            pass
+        out.append([t, it["id"]])
     # bullet lines of a board always appear top to bottom
     last = {}
     for row in out:

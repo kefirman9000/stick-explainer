@@ -1555,6 +1555,18 @@ class App(tk.Tk):
         ttk.Button(a, text="Preview current slide", command=lambda: (self.nb.select(self.tab_slides), self.preview_slide())
                    ).grid(row=7, column=1, sticky="w", pady=6)
 
+        sm = ttk.LabelFrame(f, text="Smart layout", padding=10)
+        sm.pack(fill="x", pady=(10, 0))
+        self.bal_on = tk.BooleanVar(value=self.s.get("balanced", True))
+        self.qa_on = tk.BooleanVar(value=self.s.get("combine_qa", True))
+        self.autov_on = tk.BooleanVar(value=self.s.get("auto_visuals", True))
+        ttk.Checkbutton(sm, text="Balanced layout — figure on the left, graphics toward the middle, big charts use "
+                                 "the full width (no jumping from side to side)", variable=self.bal_on).pack(anchor="w")
+        ttk.Checkbutton(sm, text="Join question-and-answer slides — the question shows first, then the answer "
+                                 "builds in beside it (needs animation on)", variable=self.qa_on).pack(anchor="w")
+        ttk.Checkbutton(sm, text="Add a graphic to plain slides that mention a number (68%, 1 in 4, $25 billion)",
+                        variable=self.autov_on).pack(anchor="w")
+
         b = ttk.LabelFrame(f, text="Pictures", padding=10)
         b.pack(fill="x", pady=10)
         self.img_mode = tk.StringVar(value=self.s["image_mode"])
@@ -2321,6 +2333,7 @@ class App(tk.Tk):
                      show_captions=self.cap_on.get(), show_section=self.sec_on.get(),
                      ground_line=self.ground_on.get(), wobble=round(float(self.wobble_var.get()), 2),
                      section_colors=self.seccol_on.get(), backdrop=self.backdrop_on.get(),
+                     balanced=self.bal_on.get(), combine_qa=self.qa_on.get(), auto_visuals=self.autov_on.get(),
                      texture=self.texture_on.get(),
                      image_mode=self.img_mode.get(), comfy_url=self.comfy_url.get().strip(),
                      comfy_workflow=self.comfy_wf.get().strip(), fade=float(self.fade_var.get()),

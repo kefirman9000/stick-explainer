@@ -21,10 +21,11 @@ DEFAULTS = {
     "voice": "kokoro:af_heart", "voice2": "kokoro:am_michael", "voice3": "kokoro:bf_emma",
     "voice_style": "natural", "tts_speed": 1.0, "device": "auto",
     "cloud": {}, "openai_style": "", "clone_sample": "", "normalize_audio": True,
-    "smart_reading": True,
+    "smart_reading": True,       # narrator-style numbers/dates/abbreviations + punctuation pauses (Shelf Reader rules)
     "verify_numbers": True,      # drop chart numbers the narration never says
     "animate_charts": True,      # bars grow, lines draw, diagrams build in
-    "section_colors": True, "backdrop": True, "texture": True,   # livelier slides       # narrator-style numbers/dates/abbreviations + punctuation pauses (Shelf Reader rules)
+    "section_colors": True, "backdrop": True, "texture": True,   # livelier slides
+    "balanced": True, "combine_qa": True, "auto_visuals": True,  # smarter layout
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
     "music_path": "", "music_volume": 0.10, "burn_subtitles": False,
     "comfy_url": "http://127.0.0.1:8188", "comfy_workflow": "",
@@ -106,7 +107,8 @@ def style_from(settings, project=None):
     st = {k: settings[k] for k in ("width", "height", "theme", "font", "accent", "show_captions",
                                    "show_section", "ground_line", "wobble")}
     for k in ("host_looks", "use_host_looks", "show_host_names", "watermark", "channel_name", "logo_path",
-              "section_colors", "backdrop", "texture"):
+              "section_colors", "backdrop", "texture", "balanced", "combine_qa",
+              "auto_visuals"):
         if k in settings:
             st[k] = settings[k]
     if project is not None:
@@ -261,6 +263,12 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     # 0. real pictures from Wikimedia Commons
     credits = []
     slides = [dict(sl, props=[dict(p) for p in sl.get("props") or [] if isinstance(p, dict)]) for sl in slides]
+    from .layout import prepare
+    n_before = len(slides)
+    slides = prepare(slides, s)
+    if len(slides) < n_before:
+        log(f"Combined {n_before - len(slides)} question-and-answer pair(s) into single slides")
+    n = len(slides)
     for sl in slides:
         if not s.get("real_pictures"):
             sl["props"] = [p for p in sl["props"] if p.get("name") != "photo"]
