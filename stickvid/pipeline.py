@@ -54,6 +54,22 @@ def slugify(t):
     return re.sub(r"[\s_-]+", "-", t)[:60] or "video"
 
 
+def title_slug(t, limit=80):
+    """'How compound interest quietly makes people rich' -> 'How-Compound-Interest-Quietly-Makes-People-Rich'.
+    Words that already have capitals inside (NASA, iPhone, McDonald's) keep them."""
+    words = re.sub(r"[^\w\s'-]", " ", t or "").replace("'", "").replace("_", " ").replace("-", " ").split()
+    out = []
+    for w in words:
+        out.append(w if any(c.isupper() for c in w[1:]) or w[:1].isupper() and len(w) > 1 and w.isupper()
+                   else w[:1].upper() + w[1:].lower())
+    name = ""
+    for w in out:
+        if len(name) + len(w) + 1 > limit:
+            break
+        name = f"{name}-{w}" if name else w
+    return name or "Video"
+
+
 def _h(*parts):
     return hashlib.sha1(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:12]
 
@@ -470,7 +486,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     body = os.path.join(out_dir, "segments", "_joined.mp4")
     run_quiet([ffmpeg_exe(), "-y", "-hide_banner", "-f", "concat", "-safe", "0", "-i", "list.txt",
                "-c", "copy", os.path.basename(body)], cwd=os.path.join(out_dir, "segments"))
-    final_name = slugify(project.get("title")) + ".mp4"
+    final_name = title_slug(project.get("title")) + ".mp4"
     final = os.path.join(out_dir, final_name)
     music = s.get("music_path") or ""
     if music.startswith("builtin:"):

@@ -101,7 +101,8 @@ def make_shorts(project, slides, segs, durs, sub_entries, settings, out_dir, enc
         write_ass(os.path.join(sdir, f"short_{k}.ass"), ents, "Segoe UI" if os.name == "nt" else "DejaVu Sans",
                   theme)
         make_background(os.path.join(sdir, f"bg_{k}.png"), title, theme, family)
-        name = f"short_{k}.mp4"
+        from .pipeline import title_slug
+        name = f"Short-{k}-{title_slug(title, 50)}.mp4"
         venc = (["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", "-b:v", "0"] if encoder == "nvenc"
                 else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"])
         base = [ffmpeg_exe(), "-y", "-hide_banner", "-loop", "1", "-i", f"bg_{k}.png", "-i", os.path.basename(joined)]
