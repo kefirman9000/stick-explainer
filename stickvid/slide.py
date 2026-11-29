@@ -250,7 +250,8 @@ def figure_looks(slide, style, n):
     return out
 
 
-BIG_PANELS = ("board", "whiteboard", "list", "chart", "photo")
+BIG_PANELS = ("board", "whiteboard", "list", "chart", "photo", "steps", "cycle", "venn", "pictogram", "gauge",
+              "quote", "compare", "pros_cons", "pyramid", "definition")
 
 
 def _num(v):
@@ -336,7 +337,8 @@ def reveal_items(slide):
             continue
         key = resolve_prop(name) or name
         words = {key, key.replace("_", " ")} | {a.replace("_", " ") for a, v in PROP_ALIASES.items() if v == key}
-        lab = " ".join(str(p.get(k) or "") for k in ("label", "title", "query"))
+        lab = " ".join(str(p.get(k) or "") for k in ("label", "title", "query", "term", "left", "right", "by"))
+        lab += " " + " ".join(str(x) for k in ("items", "left_items", "right_items") for x in (p.get(k) or []))
         words |= {w for w in re.findall(r"[\w'%$.-]+", lab.lower()) if len(w) > 3 or any(ch.isdigit() for ch in w)}
         for it in p.get("data") or []:
             if isinstance(it, dict):
@@ -474,6 +476,10 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
             _board(pen, d, x, 600 * S, label, family, theme, S, W, hidden_lines=hl)
             continue
         if ("prop", pi) in hidden:
+            continue
+        from . import diagrams
+        if diagrams.resolve(name):
+            diagrams.draw(pen, d, x, 590 * S, p, family, theme, S, W, wide=not figures)
             continue
         if name == "chart":
             from .charts import draw_chart

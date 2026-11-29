@@ -36,6 +36,17 @@ SCENE_RULES = f"""Each slide has:
                    "chart" — ONLY for real numbers the narration actually says: {{"name": "chart", "type": "bar|line|pie|timeline|stat", "title": "what is measured", "unit": "$|%|km|people|...", "data": [{{"label": "2010", "value": 12.5}}, ...]}} (max 8 items, values are plain numbers in ONE unit).
                      Pick the type that fits:  "line" = one thing changing over time (labels are years/months);  "bar" = comparing different things;  "pie" = parts of one whole that add up (shares, %);  "timeline" = WHEN things happened (value = the year, negative for BC; label = the event);  "stat" = one striking number.
                      Never chart numbers in different units together, never invent numbers, never use pie for things that don't add up to a whole.
+                   Diagrams (use one when it explains the idea better than a figure with a prop; vary them through the video):
+                     "steps" = a process in order: {{"name": "steps", "items": ["short step", ...]}} (2-5)
+                     "cycle" = something that loops: {{"name": "cycle", "items": [...]}} (3-6)
+                     "venn" = two overlapping groups: {{"name": "venn", "left": "...", "right": "...", "middle": "what both share"}}
+                     "pictogram" = a share of people/things: {{"name": "pictogram", "value": "1 in 4" or "30%", "label": "of adults ..."}}
+                     "gauge" = a level or score: {{"name": "gauge", "value": "72%", "label": "..."}}
+                     "quote" = a real, famous quote: {{"name": "quote", "label": "the exact quote", "by": "who said it"}}
+                     "compare" = two options side by side: {{"name": "compare", "left": "A", "right": "B", "left_items": [...], "right_items": [...]}} (use left "Pros", right "Cons" for pros and cons)
+                     "pyramid" = levels from top (smallest) to bottom: {{"name": "pyramid", "items": [...]}}
+                     "definition" = explain a key term: {{"name": "definition", "term": "...", "label": "plain-English meaning"}}
+                     Keep diagram text very short (2-5 words per item). A diagram usually goes with 0-1 figure and no other prop.
                    "chart_up", "chart_down", "bar_chart", "pie_chart" are just doodle icons (no numbers) — use them only as a symbol of growth / decline / data, never instead of a real chart when the narration gives numbers.{{photo_rule}}
 - "image_prompt": one short sentence describing the picture (used if the user renders with an image model).
 Make the visuals match what is being said. Vary poses and props between slides. Never put a figure and a prop in the same position."""
@@ -235,6 +246,18 @@ def clean_slide(s, section=""):
         if not isinstance(p, dict) or not p.get("name"):
             continue
         name = str(p["name"]).lower().strip()
+        from . import diagrams
+        if diagrams.resolve(name):
+            q = diagrams.sanitize(p)
+            if q:
+                if p.get("position"):
+                    q["position"] = str(p["position"]).lower()
+                out["props"].append(q)
+                continue
+            if not p.get("label"):
+                continue  # a diagram with nothing in it
+            p = dict(p, name="board" if "\n" in str(p.get("label")) else "sign")
+            name = p["name"]
         if name not in ("board", "whiteboard", "list", "text", "number", "big_text", "stat", "sign", "label",
                         "chart", "graph", "data_chart", "diagram", "photo", "picture", "image"):
             name = resolve_prop(name) or "sign"
