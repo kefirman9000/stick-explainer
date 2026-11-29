@@ -281,7 +281,7 @@ class KokoroTTS:
         try:
             from kokoro_onnx import Kokoro
         except ImportError as e:
-            raise RuntimeError("Kokoro isn't installed. Run install.bat (pip install kokoro-onnx).") from e
+            raise RuntimeError("Kokoro isn't installed. Close the app and double-click 'Start Stick Explainer.bat' again.") from e
         d = os.path.join(VOICE_DIR, "kokoro")
         for f in KOKORO_FILES:
             if not os.path.isfile(os.path.join(d, f)):
@@ -321,7 +321,7 @@ class PiperTTS:
         try:
             import sherpa_onnx
         except ImportError as e:
-            raise RuntimeError("Piper voices need sherpa-onnx. Run install.bat (pip install sherpa-onnx).") from e
+            raise RuntimeError("Piper voices need sherpa-onnx. Close the app and double-click 'Start Stick Explainer.bat' again.") from e
         root = os.path.join(VOICE_DIR, "piper")
         d = os.path.join(root, self.mid)
         if not piper_installed(self.mid):

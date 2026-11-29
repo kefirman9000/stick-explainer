@@ -42,6 +42,10 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
 - **Pronunciation fixes:** a simple `word = how to say it` list.
 - **Scheduled uploads:** publish one video every N days at your chosen time. Batch hands out the dates automatically, and Shorts follow a few hours after their video.
 - **Learn from your videos:** YouTube Analytics shows views, average % watched, how many viewers are still watching at 30 seconds, and the exact slides where people leave. Ollama turns that into lessons that are added to every new script.
+- **🩺 Check my setup:** tests Python, packages, ffmpeg, the NVIDIA encoder, fonts, disk space, internet, Ollama (with a live test), your voice, ComfyUI and YouTube, then makes a 10-second test video. Each problem comes with a plain-English fix, and **Copy diagnostics** gives you a report to paste when asking for help (no API keys included). It's offered on first launch.
+- **Outline approval:** see the plan before the script is written, then reorder, cut, add or reword sections (tick "Check the outline first"). Batch skips this so it can run unattended.
+- **Music ducking:** background music dips under the voice and comes back up in pauses.
+- **Faster rendering:** animation frames are drawn on several CPU cores at once, and clips are encoded two or three at a time.
 - **⟳ Update button:** pulls the newest version from GitHub. Your settings, projects and voices are kept.
 
 ## How to use it (Windows)
@@ -55,7 +59,7 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
 That's all. The video opens by itself when it's done.
 
 - The first video takes longer, because the AI writer (about 4.7 GB) and the voice (about 330 MB) download once. Ollama is started for you, and a model is downloaded automatically if you don't have one.
-- Stuck? Double-click **Troubleshoot (shows errors).bat** to see what's wrong. If the app ever closes by itself, the reason is saved in `crash.log`.
+- Stuck? Press **🩺 Check my setup** in the app, then **📋 Copy diagnostics** and paste the result when asking for help. If the app won't open at all, double-click **Troubleshoot (shows errors).bat**. If the app ever closes by itself, the reason is saved in `crash.log`.
 - Optional: **install_voice_clone.bat** adds voice cloning (about 4 GB, works on RTX 50-series cards).
 
 ## More control (the other tabs)

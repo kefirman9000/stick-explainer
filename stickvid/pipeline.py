@@ -31,6 +31,8 @@ DEFAULTS = {
     "wan_workflow": "", "wan_max": 6,
     "free_vram": True,           # unload Ollama's model before voices/ComfyUI run
     "real_pictures": True,       # fetch Wikimedia Commons pictures for "photo" props
+    "duck_music": True,          # music gets quieter while someone talks
+    "workers": 0,                # CPU cores for drawing frames (0 = automatic)
     "pronunciations": {},        # word -> how to say it
     "channel_name": "", "logo_path": "", "intro": False, "intro_tagline": "", "intro_seconds": 3.0,
     "outro": False, "outro_title": "Thanks for watching!", "outro_bubble": "Subscribe for more!",
@@ -141,6 +143,52 @@ def encode_segment(img, wav, out, dur, settings, encoder, concat=None, clip=None
            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", out]
     run_quiet(cmd)
     return out
+
+
+def _render_job(job):
+    slide, style, path, anim = job
+    render_slide(slide, style, out_path=path, anim=anim)
+    return path
+
+
+def run_parallel(fn, items, workers, processes=False, check=None, on_done=None):
+    """Run fn over items with a pool (falls back to one-by-one if the pool can't start)."""
+    if not items:
+        return
+    if workers <= 1 or len(items) < 4:
+        for k, it in enumerate(items, 1):
+            if check:
+                check()
+            fn(it)
+            if on_done:
+                on_done(k)
+        return
+    import concurrent.futures as cf
+    try:
+        ex = cf.ProcessPoolExecutor(workers) if processes else cf.ThreadPoolExecutor(workers)
+    except Exception:
+        return run_parallel(fn, items, 1, False, check, on_done)
+    done = 0
+    try:
+        futs = [ex.submit(fn, it) for it in items]
+        for f in cf.as_completed(futs):
+            f.result()
+            done += 1
+            if on_done:
+                on_done(done)
+            if check:
+                try:
+                    check()
+                except Exception:
+                    for x in futs:
+                        x.cancel()
+                    raise
+    except cf.process.BrokenProcessPool:
+        ex.shutdown(cancel_futures=True)
+        remaining = [it for it in items if not (isinstance(it, tuple) and len(it) == 4 and os.path.isfile(it[2]))]
+        return run_parallel(fn, remaining, 1, False, check, on_done)
+    finally:
+        ex.shutdown(wait=True, cancel_futures=True)
 
 
 def free_ollama_vram(url, log=print):
@@ -316,10 +364,9 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     t0 = time.time()
     segs = []
     vkey = [s["fps"], s["fade"], s["slow_zoom"], encoder, s["width"], s["height"], s["theme"]]
+    plan, jobs = [], []
     for i, sl in enumerate(slides):
-        check()
-        concat = None
-        akey = "still"
+        concat_text, akey = None, "still"
         if clips[i]:
             akey = "clip:" + clips[i]
         elif s.get("animate") and not generated[i] and animate.can_animate(sl):
@@ -329,17 +376,31 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
                 tl = [((False, False, False, 0), leads[i])] + tl
             akey = _h(tl, imgs[i])
         p = os.path.join(out_dir, "segments", f"{i + 1:04d}_{_h(imgs[i], wavs[i], durs[i], vkey, akey)}.mp4")
-        if not os.path.isfile(p):
-            if akey not in ("still",) and not clips[i]:
-                key = os.path.basename(imgs[i])[:-4]
-                text = animate.build_frames(sl, style, os.path.join(out_dir, "frames"), key, tl, reveals[i])
-                concat = os.path.join(out_dir, "frames", f"{i + 1:04d}.txt")
-                with open(concat, "w", encoding="utf-8") as f:
-                    f.write(text)
-            encode_segment(imgs[i], wavs[i], p + ".part.mp4", durs[i], s, encoder, concat=concat, clip=clips[i])
-            os.replace(p + ".part.mp4", p)
+        concat = None
+        if not os.path.isfile(p) and akey != "still" and not clips[i]:
+            key = os.path.basename(imgs[i])[:-4]
+            sj, concat_text = animate.frame_jobs(sl, os.path.join(out_dir, "frames"), key, tl, reveals[i])
+            jobs += [(sl, style, path, anim) for path, anim in sj]
+            concat = os.path.join(out_dir, "frames", f"{i + 1:04d}.txt")
+            with open(concat, "w", encoding="utf-8") as f:
+                f.write(concat_text)
+        plan.append((i, p, concat))
         segs.append(p)
-        prog("Animating and encoding", i + 1, n, 0.55, 0.88)
+
+    workers = int(s.get("workers") or 0) or max(1, min(8, (os.cpu_count() or 2) - 1))
+    if jobs:
+        log(f"Drawing {len(jobs)} animation frames on {workers} CPU core(s)…")
+        run_parallel(_render_job, jobs, workers, processes=True, check=check,
+                     on_done=lambda k: prog("Drawing animation frames", k, len(jobs), 0.55, 0.72))
+    todo = [(i, p, concat) for i, p, concat in plan if not os.path.isfile(p)]
+    enc_workers = 2 if encoder == "nvenc" else max(1, min(3, workers))
+
+    def enc(item):
+        i, p, concat = item
+        encode_segment(imgs[i], wavs[i], p + ".part.mp4", durs[i], s, encoder, concat=concat, clip=clips[i])
+        os.replace(p + ".part.mp4", p)
+    run_parallel(enc, todo, enc_workers, processes=False, check=check,
+                 on_done=lambda k: prog("Encoding clips", k, len(todo), 0.72, 0.88))
     log(f"Clips encoded in {time.time() - t0:.0f}s")
     intro_seg, intro_dur, outro_seg, outro_dur = None, 0.0, None, 0.0
     if s.get("intro") or s.get("outro"):
@@ -427,9 +488,17 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             cmd += ["-stream_loop", "-1", "-i", os.path.abspath(music)]
             vol = float(s["music_volume"])
             fo = max(0.0, total - 3)
-            fc.append(f"[1:a]aformat=channel_layouts=stereo:sample_rates=48000,volume={vol},afade=t=in:d=2,"
-                      f"afade=t=out:st={fo:.2f}:d=3[m];"
-                      f"[0:a][m]amix=inputs=2:duration=first:dropout_transition=0:normalize=0{loud}[a]")
+            music_chain = (f"[1:a]aformat=channel_layouts=stereo:sample_rates=48000,volume={vol},"
+                           f"afade=t=in:d=2,afade=t=out:st={fo:.2f}:d=3")
+            if s.get("duck_music", True):
+                # music dips under the voice and swells back in the pauses
+                fc.append(f"[0:a]aformat=channel_layouts=stereo:sample_rates=48000,asplit=2[vo][sc];"
+                          f"{music_chain}[m0];"
+                          f"[m0][sc]sidechaincompress=threshold=0.015:ratio=8:attack=20:release=450:makeup=1[m];"
+                          f"[vo][m]amix=inputs=2:duration=first:dropout_transition=0:normalize=0{loud}[a]")
+            else:
+                fc.append(f"{music_chain}[m];"
+                          f"[0:a][m]amix=inputs=2:duration=first:dropout_transition=0:normalize=0{loud}[a]")
             amap = ["-map", "[a]"]
         elif norm:
             fc.append(f"[0:a]{loud.lstrip(',')}[a]")

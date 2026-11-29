@@ -20,7 +20,7 @@ from PIL import Image, ImageTk
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP_DIR)
 
-from stickvid import analytics, script_gen, services, sfx, sources, tts, updater, youtube  # noqa: E402
+from stickvid import analytics, selftest, script_gen, services, sfx, sources, tts, updater, youtube  # noqa: E402
 from stickvid.pipeline import DEFAULTS, render_project, slugify, Cancelled, fmt_ts, style_from  # noqa: E402
 from stickvid.slide import render_slide, THEMES, DEFAULT_LOOKS  # noqa: E402
 from stickvid.fonts import family_names  # noqa: E402
@@ -139,6 +139,8 @@ class App(tk.Tk):
             self.after(1500, lambda: self.check_updates(quiet=True))
         self.after(400, self.refresh_models)
         self._status_loop()
+        if not self.s.get("selftest_offered"):
+            self.after(2500, self._offer_selftest)
 
     # ------------------------------------------------------------ helpers
     def save_settings(self):
@@ -299,6 +301,7 @@ class App(tk.Tk):
         self.title_var = tk.StringVar(value="(no project)")
         ttk.Label(tb, textvariable=self.title_var, style="H.TLabel").pack(side="left", padx=16)
         ttk.Button(tb, text="⟳ Update", command=self.check_updates).pack(side="right")
+        ttk.Button(tb, text="🩺 Check my setup", command=self.open_selftest).pack(side="right", padx=6)
         ver = updater.local_version().get("commit", "")[:7]
         ttk.Label(tb, text=f"v {ver or 'dev'}", foreground="#888").pack(side="right", padx=8)
 
@@ -360,6 +363,8 @@ class App(tk.Tk):
         lang_box.pack(side="left")
         lang_box.bind("<<ComboboxSelected>>", lambda e: self._lang_changed())
         ttk.Checkbutton(o2, text="Fact-check the script", variable=self.fc_on).pack(side="left", padx=(24, 0))
+        ttk.Checkbutton(o2, text="Check the outline first", variable=self.review_on).pack(side="left",
+                                                                                           padx=(16, 0))
         self.extras_on = tk.BooleanVar(value=self.s.get("make_shorts", True))
         ttk.Checkbutton(o2, text="Also make a thumbnail and 3 Shorts", variable=self.extras_on).pack(
             side="left", padx=(16, 0))
@@ -434,7 +439,7 @@ class App(tk.Tk):
             v1, v2 = tts.LANGUAGE_VOICES.get(lang, (v1, v2))
         return {"minutes": int(self.easy_len.get().split()[0]), "duo": self.easy_fmt.get().startswith("Two"),
                 "voice": v1, "voice2": v2, "language": lang, "factcheck": self.fc_on.get(),
-                "extras": self.extras_on.get(), "upload": self.auto_up.get()}
+                "extras": self.extras_on.get(), "upload": self.auto_up.get(), "review": self.review_on.get()}
 
     def make_video_job(self, text, opts, settings, step, prog, cancel):
         """Everything from a box of text to a finished (and optionally uploaded) video. Runs in a thread."""
@@ -462,7 +467,7 @@ class App(tk.Tk):
                                            language=opts["language"], factcheck=opts["factcheck"],
                                            photos=settings.get("real_pictures", True),
                                            lessons=settings.get("channel_lessons", "") if settings.get("use_lessons")
-                                           else "")
+                                           else "", review=self._review_outline if opts.get("review") else None)
         folder = os.path.join(PROJECTS_DIR, slugify(proj["title"]))
         self.q.put(("call", lambda: self.set_project(proj, folder)))
         step("Step 3 of 3 — drawing, animating, recording the voice and making the video…")
@@ -491,6 +496,49 @@ class App(tk.Tk):
             self.q.put(("call", self.refresh_slot_label))
         return youtube.upload_result(yt, proj, res, "private" if when else privacy, shorts=shorts, log=self.log,
                                      progress=progress, cancel=cancel, publish_at=when)
+
+    def _review_outline(self, outline):
+        """Called from the writing thread: show the outline, wait for the user's edits."""
+        ev, box = threading.Event(), {}
+        self.q.put(("call", lambda: self._outline_dialog(outline, box, ev)))
+        while not ev.wait(0.25):
+            if self.cancel_flag.is_set():
+                return None
+        return box.get("result")
+
+    def _outline_dialog(self, outline, box, ev):
+        win = tk.Toplevel(self)
+        win.title("Check the outline")
+        win.geometry("860x560")
+        win.transient(self)
+        ttk.Label(win, text="Title", style="H.TLabel").pack(anchor="w", padx=12, pady=(12, 2))
+        tvar = tk.StringVar(value=outline.get("title", ""))
+        ttk.Entry(win, textvariable=tvar, width=90).pack(anchor="w", padx=12)
+        ttk.Label(win, text="Sections — one per line:  Title — what it covers.   Reorder, delete or add lines; "
+                            "the length you chose is shared between them.", foreground="#555").pack(
+            anchor="w", padx=12, pady=(12, 4))
+        txt = tk.Text(win, wrap="word", font=("Segoe UI", 11), undo=True)
+        txt.pack(fill="both", expand=True, padx=12)
+        txt.insert("1.0", script_gen.outline_to_text(outline))
+        bf = ttk.Frame(win)
+        bf.pack(fill="x", padx=12, pady=10)
+
+        def finish(ok):
+            if ok:
+                new = script_gen.outline_from_text(txt.get("1.0", "end"), outline)
+                if not new["sections"]:
+                    messagebox.showinfo("Outline", "Keep at least one section.", parent=win)
+                    return
+                new["title"] = tvar.get().strip() or outline.get("title", "")
+                box["result"] = new
+            win.destroy()
+            ev.set()
+        ttk.Button(bf, text="✎  Write the script", style="Big.TButton", command=lambda: finish(True)).pack(
+            side="right")
+        ttk.Button(bf, text="Cancel", command=lambda: finish(False)).pack(side="right", padx=8)
+        win.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+        win.lift()
+        win.focus_force()
 
     def _youtube(self, settings):
         if self.yt is None:
@@ -648,8 +696,11 @@ class App(tk.Tk):
                         variable=self.fc_on).grid(row=3, column=2, columnspan=3, sticky="w", padx=(16, 0))
         ttk.Button(o, text="Translate this project into the language…", command=self.translate).grid(
             row=3, column=5, sticky="w")
+        self.review_on = tk.BooleanVar(value=self.s.get("review_outline", False))
+        ttk.Checkbutton(o, text="Let me check the outline before the script is written",
+                        variable=self.review_on).grid(row=4, column=1, columnspan=3, sticky="w", padx=6)
         ttk.Label(o, text="Each host gets their own voice in the Voice tab.", foreground="#666").grid(
-            row=4, column=1, columnspan=5, sticky="w", padx=6)
+            row=4, column=4, columnspan=2, sticky="w", padx=6)
 
         mf = ttk.Frame(f)
         mf.pack(fill="x", pady=(8, 0))
@@ -802,6 +853,7 @@ class App(tk.Tk):
         fmt, hosts = self._hosts()
         aud, tone, extra = self.aud_var.get(), self.tone_var.get(), self.extra_var.get()
         lang, fc = self.lang_var.get(), self.fc_on.get()
+        review = self.review_on.get()
         if mode == "own":
             text = self.own_text.get("1.0", "end").strip()
             if not text:
@@ -845,7 +897,8 @@ class App(tk.Tk):
                                                    source=src, fmt=fmt, speakers=hosts, language=lang,
                                                    factcheck=fc, photos=self.s.get("real_pictures", True),
                                                    lessons=self.s.get("channel_lessons", "")
-                                                   if self.s.get("use_lessons") else "")
+                                                   if self.s.get("use_lessons") else "",
+                                                   review=self._review_outline if review else None)
 
         def done(proj):
             if not proj:
@@ -1588,7 +1641,7 @@ class App(tk.Tk):
         if not any(it.get("status") == "waiting" for it in self.batch_items):
             messagebox.showinfo("Batch", "Add some topics or links to the queue first.")
             return
-        opts = self.easy_options()
+        opts = dict(self.easy_options(), review=False)  # batch runs unattended
         self._collect_settings()
         self.save_settings()
         settings = copy.deepcopy(self.s)
@@ -1808,6 +1861,97 @@ class App(tk.Tk):
                 self.save_settings()
         self.run_bg("Writing lessons", lambda: analytics.lessons_from(self._llm(), rows, log=self.log), done)
 
+    # ------------------------------------------------------------ self-test
+    def _offer_selftest(self):
+        self.s["selftest_offered"] = True
+        self.save_settings()
+        if messagebox.askyesno("Welcome to Stick Explainer",
+                               "Run a quick check of your setup?\n\nIt tests the AI writer, the voice and video "
+                               "making, and makes a 10-second test video. The first time it also downloads the "
+                               "voice (about 330 MB). Takes a minute or two."):
+            self.open_selftest(start=True)
+
+    def open_selftest(self, start=True):
+        win = tk.Toplevel(self)
+        win.title("Check my setup")
+        win.geometry("980x620")
+        top = ttk.Frame(win, padding=10)
+        top.pack(fill="x")
+        ttk.Label(top, text="Checking everything Stick Explainer needs…", style="H.TLabel").pack(side="left")
+        summary = tk.StringVar(value="")
+        ttk.Label(top, textvariable=summary).pack(side="right")
+        cols = ("result", "details")
+        tree = ttk.Treeview(win, columns=cols, show="tree headings", height=18)
+        tree.heading("#0", text="Check")
+        tree.heading("result", text="Result")
+        tree.heading("details", text="Details / how to fix")
+        tree.column("#0", width=230)
+        tree.column("result", width=90, anchor="center")
+        tree.column("details", width=620)
+        tree.pack(fill="both", expand=True, padx=10)
+        try:
+            tree.tag_configure("fail", background="#ffd9d6")
+            tree.tag_configure("warn", background="#fff3c4")
+            tree.tag_configure("ok", background="#e3f6e6")
+        except tk.TclError:
+            pass
+        bf = ttk.Frame(win, padding=10)
+        bf.pack(fill="x")
+        state = {"results": [], "video": None}
+        label = {"ok": "✅ OK", "warn": "⚠️ Note", "fail": "❌ Problem", "skip": "— Skipped"}
+
+        def add_row(r):
+            detail = r["detail"]
+            if r.get("fix") and r["status"] in ("warn", "fail"):
+                detail += "   →  " + r["fix"]
+            tree.insert("", "end", text=r["name"], values=(label.get(r["status"], r["status"]), detail),
+                        tags=(r["status"],))
+            state["results"].append(r)
+
+        def done(res):
+            if res is None:
+                summary.set("Stopped")
+                return
+            _, video = res
+            state["video"] = video
+            n_fail = sum(1 for r in state["results"] if r["status"] == "fail")
+            n_warn = sum(1 for r in state["results"] if r["status"] == "warn")
+            summary.set("All good — you're ready to make videos!" if not n_fail else
+                        f"{n_fail} problem(s), {n_warn} note(s) — see the red rows")
+            if video:
+                open_btn.configure(state="normal")
+
+        def run():
+            for item in tree.get_children():
+                tree.delete(item)
+            state["results"].clear()
+            summary.set("Running…")
+            self._collect_settings()
+            settings = copy.deepcopy(dict(DEFAULTS, **self.s))
+            self.run_bg("Checking your setup",
+                        lambda: selftest.run_all(settings, log=self.log,
+                                                 on_result=lambda r: self.q.put(("call", lambda r=r: add_row(r))),
+                                                 cancel=self.cancel_flag.is_set), done)
+
+        def copy_diag():
+            self.logbox.configure(state="normal")
+            tail = self.logbox.get("1.0", "end")[-4000:]
+            self.logbox.configure(state="disabled")
+            text = selftest.diagnostics(dict(DEFAULTS, **self.s), state["results"], tail)
+            win.clipboard_clear()
+            win.clipboard_append(text)
+            messagebox.showinfo("Copied", "Diagnostics copied. Paste them (Ctrl+V) into a message to get help.",
+                                parent=win)
+
+        ttk.Button(bf, text="▶ Run again", command=run).pack(side="left")
+        ttk.Button(bf, text="📋 Copy diagnostics", command=copy_diag).pack(side="left", padx=6)
+        open_btn = ttk.Button(bf, text="🎬 Open test video", state="disabled",
+                              command=lambda: state["video"] and open_path(state["video"]))
+        open_btn.pack(side="left")
+        ttk.Button(bf, text="Close", command=win.destroy).pack(side="right")
+        if start:
+            run()
+
     # ------------------------------------------------------------ settings / projects
     def _collect_settings(self):
         s = self.s
@@ -1866,7 +2010,7 @@ class App(tk.Tk):
         if hasattr(self, "model_var"):
             fmt, hosts = self._hosts()
             s.update(format=fmt, hosts=hosts, niche=self.niche_var.get().strip(), language=self.lang_var.get(),
-                     factcheck=self.fc_on.get())
+                     factcheck=self.fc_on.get(), review_outline=self.review_on.get())
             self.ollama_svc.url = self.ollama_url.get().strip().rstrip("/")
             s.update(ollama_model=self.model_var.get().strip(), ollama_url=self.ollama_url.get().strip(),
                      minutes=int(self.min_var.get() or 10), audience=self.aud_var.get(), tone=self.tone_var.get())

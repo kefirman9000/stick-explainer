@@ -458,7 +458,8 @@ Return JSON: {{"slides": [ ... exactly {len(part)} slides in the same order ... 
 
 def generate_project(llm, topic, minutes=10, audience="curious adults", tone="friendly, clear, a little funny",
                      extra="", log=print, progress=None, cancel=None, source=None, fmt="narrator",
-                     speakers=("Narrator",), language="English", factcheck=True, photos=True, lessons=""):
+                     speakers=("Narrator",), language="English", factcheck=True, photos=True, lessons="",
+                     review=None):
     speakers = [x for x in speakers if x] or ["Narrator"]
     speakers = speakers[:{"narrator": 1, "duo": 2, "trio": 3}.get(fmt, 1)]
     if source:
@@ -468,6 +469,11 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
     log(f"Planning outline with {llm.model}…")
     outline = make_outline(llm, topic, minutes, audience, tone, extra, log=log, cancel=cancel, source=source,
                            language=language)
+    if review:
+        log("Waiting for you to check the outline…")
+        outline = review(outline)
+        if not outline or not outline.get("sections"):
+            raise OllamaError("Cancelled")
     n = len(outline["sections"])
     log(f"Title: {outline['title']}  ({n} sections)")
     total_words = minutes * WORDS_PER_MIN
@@ -504,6 +510,32 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
             "speakers": speakers, "outline": outline["sections"], "slides": slides, "language": language,
             "thumbnail_text": outline.get("thumbnail_text", ""), "tags": outline.get("tags", []),
             "title_options": outline.get("title_options", []), "thumbnail_options": outline.get("thumbnail_options", [])}
+
+
+def outline_to_text(outline):
+    return "\n".join(f"{sec['title']} — {sec.get('summary', '')}".rstrip(" —") for sec in outline["sections"])
+
+
+def outline_from_text(text, old):
+    """Edited 'Title — what it covers' lines back into sections, keeping the details of unchanged ones."""
+    by_title = {sec["title"].strip().lower(): sec for sec in old.get("sections", [])}
+    secs = []
+    for line in text.splitlines():
+        line = line.strip(" -•*\t")
+        if not line:
+            continue
+        parts = re.split(r"\s+[—–-]\s+|\s*:\s+", line, maxsplit=1)
+        title = parts[0].strip()
+        summary = parts[1].strip() if len(parts) > 1 else ""
+        prev = by_title.get(title.lower())
+        sec = dict(prev) if prev else {"title": title, "summary": summary, "key_points": []}
+        if summary:
+            if prev and summary != prev.get("summary", ""):
+                sec["key_points"] = [summary] + list(prev.get("key_points", []))
+            sec["summary"] = summary
+        sec["title"] = title
+        secs.append(sec)
+    return dict(old, sections=secs)
 
 
 def fact_check(llm, slides, outline, source=None, log=print, cancel=None, language=""):

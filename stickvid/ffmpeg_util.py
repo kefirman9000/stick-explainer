@@ -20,7 +20,7 @@ def ffmpeg_exe():
         import imageio_ffmpeg
         return imageio_ffmpeg.get_ffmpeg_exe()
     except Exception:
-        raise RuntimeError("ffmpeg not found. Run install.bat (installs imageio-ffmpeg) or put ffmpeg on PATH.")
+        raise RuntimeError("ffmpeg not found. Close the app and double-click 'Start Stick Explainer.bat' again.")
 
 
 def run_quiet(cmd, cwd=None):

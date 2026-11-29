@@ -116,26 +116,33 @@ def can_animate(slide):
     return any(isinstance(f, dict) for f in (slide.get("figures") or [])) or bool(reveal_items(slide))
 
 
-def build_frames(slide, style, frames_dir, key, tl, reveals=()):
-    """Render each distinct state once. Returns concat-list text."""
+def frame_jobs(slide, frames_dir, key, tl, reveals=()):
+    """Which pictures this slide's animation needs: ([(path, anim) still to draw], concat-list text)."""
     os.makedirs(frames_dir, exist_ok=True)
     order = [i for _, i in reveals]
-    paths = {}
+    paths, jobs = {}, []
     for st, _ in tl:
         if st in paths:
             continue
         k = st[3] if len(st) > 3 else len(order)
         p = os.path.abspath(os.path.join(frames_dir, f"{key}_{int(st[0])}{int(st[1])}{int(st[2])}_{k}.png"))
         if not os.path.isfile(p):
-            render_slide(slide, style, out_path=p, anim={"talk": st[0], "blink": st[1], "alt": st[2],
-                                                          "hidden": set(order[k:])})
+            jobs.append((p, {"talk": st[0], "blink": st[1], "alt": st[2], "hidden": set(order[k:])}))
         paths[st] = p
     lines = ["ffconcat version 1.0"]
     for st, d in tl:
         lines.append("file '" + paths[st].replace("\\", "/").replace("'", "'\\''") + "'")
         lines.append(f"duration {d:.4f}")
     lines.append("file '" + paths[tl[-1][0]].replace("\\", "/").replace("'", "'\\''") + "'")
-    return "\n".join(lines) + "\n"
+    return jobs, "\n".join(lines) + "\n"
+
+
+def build_frames(slide, style, frames_dir, key, tl, reveals=()):
+    """Render each distinct state once (one after another). Returns concat-list text."""
+    jobs, text = frame_jobs(slide, frames_dir, key, tl, reveals)
+    for path, anim in jobs:
+        render_slide(slide, style, out_path=path, anim=anim)
+    return text
 
 
 def slide_timeline(slide, wav_path, dur, seed, reveals=()):
