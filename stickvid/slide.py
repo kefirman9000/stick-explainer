@@ -436,6 +436,51 @@ def reveal_items(slide):
     return items
 
 
+def layout(slide, style, W=3840, S=2):
+    """Where figures and props stand: (figures, props, fig_xs, prop_xs, wide panel?, figure height)."""
+    style = style or {}
+    figures = [f for f in (slide.get("figures") or []) if isinstance(f, dict)][:4]
+    props = [p for p in (slide.get("props") or []) if isinstance(p, dict)][:4]
+    has_board = any((p.get("name") or "").lower() in BIG_PANELS for p in props)
+    fig_h = (520 if len(figures) <= 1 else 470 if len(figures) == 2 else 420) * S
+    if has_board:
+        fig_h = int(fig_h * 0.88)
+
+    # Spread entities that share a slot
+    def place(items, default_slots):
+        used = {}
+        xs = []
+        for i, it in enumerate(items):
+            pos = it.get("position") or default_slots[min(i, len(default_slots) - 1)]
+            x = slot_x(pos, W)
+            key = round(x)
+            n = used.get(key, 0)
+            used[key] = n + 1
+            xs.append(x + (n * 170 * S) * (1 if x < W / 2 else -1))
+        return xs
+
+    fig_defaults = {1: ["center_left"], 2: ["left", "right"], 3: ["left", "center", "right"]}.get(
+        len(figures), ["far_left", "center_left", "center_right", "far_right"])
+    if len(figures) == 1 and not props:
+        fig_defaults = ["center"]
+    fig_xs = place(figures, fig_defaults)
+    prop_defaults = ["right", "left", "center", "far_right"] if figures else ["center", "left", "right", "far_left"]
+    prop_xs = place(props, prop_defaults)
+    panel_wide = not figures
+    if style.get("balanced", True):
+        fig_xs, prop_xs, panel_wide = balanced_positions(figures, props, W, fig_xs, prop_xs)
+    return figures, props, fig_xs, prop_xs, panel_wide, fig_h
+
+
+def camera_focus(slide, style, target):
+    """0..1 across the slide: where the camera should lean for reveal id `target` (("prop", i))."""
+    W = 3840
+    _, props, _, prop_xs, _, _ = layout(slide, style, W, 2)
+    if target and target[0] == "prop" and target[1] < len(prop_xs):
+        return max(0.0, min(1.0, prop_xs[target[1]] / W))
+    return 0.5
+
+
 def render_slide(slide, style=None, out_path=None, seed=None, background=None, anim=None):
     """slide: dict with caption, section, figures[], props[]. style: dict of options.
     background: optional PIL image (e.g. from ComfyUI) used instead of drawn figures.
@@ -524,36 +569,7 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
         pen.line([(70 * S, ground_y + 8 * S), (W - 70 * S, ground_y + 2 * S)], width=5 * S, color=theme["ground"])
     shadow = _mix(theme["bg"], "#000000", 0.12 if not _is_dark(theme["bg"]) else 0.35)
 
-    figures = [f for f in (slide.get("figures") or []) if isinstance(f, dict)][:4]
-    props = [p for p in (slide.get("props") or []) if isinstance(p, dict)][:4]
-    has_board = any((p.get("name") or "").lower() in BIG_PANELS for p in props)
-    fig_h = (520 if len(figures) <= 1 else 470 if len(figures) == 2 else 420) * S
-    if has_board:
-        fig_h = int(fig_h * 0.88)
-
-    # Spread entities that share a slot
-    def place(items, default_slots):
-        used = {}
-        xs = []
-        for i, it in enumerate(items):
-            pos = it.get("position") or default_slots[min(i, len(default_slots) - 1)]
-            x = slot_x(pos, W)
-            key = round(x)
-            n = used.get(key, 0)
-            used[key] = n + 1
-            xs.append(x + (n * 170 * S) * (1 if x < W / 2 else -1))
-        return xs
-
-    fig_defaults = {1: ["center_left"], 2: ["left", "right"], 3: ["left", "center", "right"]}.get(
-        len(figures), ["far_left", "center_left", "center_right", "far_right"])
-    if len(figures) == 1 and not props:
-        fig_defaults = ["center"]
-    fig_xs = place(figures, fig_defaults)
-    prop_defaults = ["right", "left", "center", "far_right"] if figures else ["center", "left", "right", "far_left"]
-    prop_xs = place(props, prop_defaults)
-    panel_wide = not figures
-    if style.get("balanced", True):
-        fig_xs, prop_xs, panel_wide = balanced_positions(figures, props, W, fig_xs, prop_xs)
+    figures, props, fig_xs, prop_xs, panel_wide, fig_h = layout(slide, style, W, S)
 
     # ---------- props (behind figures)
     for pi, (p, x) in enumerate(zip(props, prop_xs)):

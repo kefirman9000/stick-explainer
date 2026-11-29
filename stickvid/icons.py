@@ -69,6 +69,21 @@ def _norm(w):
     return w
 
 
+def find_strict(word):
+    """Only a clear match (the icon's own name or a known synonym), for adding pictures nobody asked for."""
+    w = _norm(word)
+    if not w or " " in w:
+        return None
+    icons = _data()["icons"]
+    sing = w[:-3] + "y" if w.endswith("ies") else w[:-1] if w.endswith("s") and len(w) > 3 else w
+    for c in (w, sing):
+        if c in SYNONYMS:
+            return SYNONYMS[c] if SYNONYMS[c] in icons else None
+        if c in icons:
+            return c
+    return None
+
+
 @lru_cache(maxsize=2048)
 def find(query):
     """Best icon name for a word or short phrase, or None when nothing fits well."""

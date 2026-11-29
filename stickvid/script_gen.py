@@ -629,7 +629,7 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
                      extra="", log=print, progress=None, cancel=None, source=None, fmt="narrator",
                      speakers=("Narrator",), language="English", factcheck=True, photos=True, lessons="",
                      review=None, verify_numbers=True, open_question=False, no_filler=True, analogies=True,
-                     recap=True):
+                     recap=True, yt_meta=True):
     speakers = [x for x in speakers if x] or ["Narrator"]
     speakers = speakers[:{"narrator": 1, "duo": 2, "trio": 3}.get(fmt, 1)]
     if source:
@@ -709,10 +709,15 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
         desc += f"\n\nSource: {source['title']} — {source['url']}"
         if "wikipedia.org" in source["url"]:
             desc += " (text available under CC BY-SA 4.0)"
-    return {"title": outline["title"], "topic": topic, "description": desc, "format": fmt,
+    proj = {"title": outline["title"], "topic": topic, "description": desc, "format": fmt,
             "speakers": speakers, "outline": outline["sections"], "slides": slides, "language": language,
             "thumbnail_text": outline.get("thumbnail_text", ""), "tags": outline.get("tags", []),
             "title_options": outline.get("title_options", []), "thumbnail_options": outline.get("thumbnail_options", [])}
+    if yt_meta:
+        from .describe import meta
+        log("Writing the YouTube description (hook, what you'll learn, hashtags, tags)…")
+        proj["yt"] = meta(llm, proj, log=log, cancel=cancel)
+    return proj
 
 
 def outline_to_text(outline):

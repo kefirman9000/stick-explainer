@@ -315,6 +315,8 @@ class App(tk.Tk):
         ttk.Button(tb, text="⟳ Update", style="Header.TButton", command=self.check_updates).pack(side="right")
         ttk.Button(tb, text="🗂 Storyboard", style="Header.TButton", command=self.open_storyboard).pack(
             side="right", padx=4)
+        ttk.Button(tb, text="📝 Description", style="Header.TButton", command=self.open_description).pack(
+            side="right", padx=4)
         ttk.Button(tb, text="☀ Light" if theme.DARK else "🌙 Dark", style="Header.TButton",
                    command=self.toggle_dark).pack(side="right", padx=4)
         ttk.Button(tb, text="🩺 Check my setup", style="Header.TButton", command=self.open_selftest).pack(
@@ -351,6 +353,7 @@ class App(tk.Tk):
         ir = ttk.Frame(f)
         ir.pack(fill="x", pady=6)
         ttk.Button(ir, text="🎲  Give me an idea", command=self.easy_idea).pack(side="left")
+        ttk.Button(ir, text="💡 Suggest topics", command=self.suggest_related).pack(side="left", padx=(6, 0))
         ttk.Button(ir, text="Clear", command=lambda: self.easy_text.delete("1.0", "end")).pack(side="left",
                                                                                               padx=6)
         self.easy_kind = tk.StringVar(value="")
@@ -427,12 +430,19 @@ class App(tk.Tk):
         b = ttk.Frame(f)
         b.pack(fill="x", pady=10)
         ttk.Button(b, text="🎬  Make my video", style="Huge.TButton", command=self.easy_make).pack(side="left")
+        ttk.Button(b, text="＋ Add to queue", command=self.easy_queue).pack(side="left", padx=(12, 0))
         ttk.Button(b, text="Stop", style="Danger.TButton", command=self.stop).pack(side="left", padx=12)
+        self.queue_var = tk.StringVar(value="")
+        ql = ttk.Label(b, textvariable=self.queue_var, foreground=theme.MUTED, cursor="hand2")
+        ql.pack(side="left", padx=6)
+        ql.bind("<Button-1>", lambda e: self.nb.select(self.tab_batch))
         self.easy_open = ttk.Button(b, text="📂  Open my video", command=self.open_output)
         self.easy_step = tk.StringVar(value="")
         ttk.Label(f, textvariable=self.easy_step, font=(theme.FAMILY, 12)).pack(anchor="w", pady=(4, 4))
         self.easy_bar = ttk.Progressbar(f, mode="determinate", maximum=1000)
         self.easy_bar.pack(fill="x")
+        self.related_frame = ttk.Frame(f)
+        self.related_frame.pack(fill="x", pady=(10, 0))
         ttk.Label(f, text="That's it. The other tabs are optional, for editing slides, more voices and looks.\n"
                           "The first video takes longer: the AI writer and the voice download once.",
                   style="Sub.TLabel").pack(anchor="w", pady=(16, 0))
@@ -599,12 +609,23 @@ class App(tk.Tk):
                                            lessons=settings.get("channel_lessons", "") if settings.get("use_lessons")
                                            else "", review=self._review_outline if opts.get("review") else None,
                                            verify_numbers=settings.get("verify_numbers", True),
+                                           yt_meta=settings.get("desc_ai", True),
                                            open_question=settings.get("open_question", False),
                                            no_filler=settings.get("no_filler", True),
                                            analogies=settings.get("analogies", True),
                                            recap=settings.get("recap", True))
         folder = os.path.join(PROJECTS_DIR, slugify(proj["title"]))
         self.q.put(("call", lambda: self.set_project(proj, folder)))
+        related = []
+        if settings.get("suggest_related", True):  # while the AI writer is still loaded
+            try:
+                related = script_gen.ideas_from_topic(llm, proj["title"], 6, "Mixed",
+                                                      [proj["title"]] + [it["text"] for it in self.batch_items][-40:],
+                                                      log=lambda m: None, cancel=cancel)
+            except Exception as e:
+                if "Cancelled" in str(e):
+                    raise
+                related = []
         if opts.get("check_slides"):
             step("Check the slides — the video is made after you say so…")
             from stickvid import storyboard
@@ -622,6 +643,7 @@ class App(tk.Tk):
                              progress=lambda f, m=None: prog(0.35 + 0.6 * f, m), cancel=cancel)
         res["folder"] = folder
         res["project"] = proj
+        res["related"] = related
         if opts["upload"] in youtube.PRIVACY + ["scheduled"]:
             step("Uploading to YouTube…")
             yt = self._youtube(settings)
@@ -663,6 +685,109 @@ class App(tk.Tk):
             self.save_project(quiet=True)
         self.destroy()
         updater.restart()
+
+    def open_description(self):
+        """YouTube description: hook, what you'll learn, chapters, your links, credits, hashtags."""
+        from stickvid import describe
+        if not self.project:
+            messagebox.showinfo("Description", "Make or open a project first.")
+            return
+        proj, folder = self.project, self.project_dir or ""
+        win = tk.Toplevel(self)
+        win.title(f"YouTube description — {proj.get('title', '')}")
+        win.geometry(self._scaled(900, 720))
+        top = ttk.Frame(win, padding=(14, 12, 14, 4))
+        top.pack(fill="x")
+        n_var = tk.IntVar(value=int(self.s.get("desc_hashtags", 3)))
+        learn_var = tk.BooleanVar(value=self.s.get("desc_learn", True))
+        chap_var = tk.BooleanVar(value=self.s.get("desc_chapters", True))
+        cred_var = tk.BooleanVar(value=self.s.get("desc_credits", True))
+        ttk.Label(top, text="Hashtags").pack(side="left")
+        ttk.Spinbox(top, from_=0, to=15, textvariable=n_var, width=4, command=lambda: refresh()).pack(side="left",
+                                                                                                   padx=(6, 4))
+        ttk.Label(top, text="(YouTube shows the first 3 above the title)", foreground=theme.MUTED).pack(side="left")
+        for txt, var in (("What you'll learn", learn_var), ("Chapters", chap_var), ("Image credits", cred_var)):
+            ttk.Checkbutton(top, text=txt, variable=var, command=lambda: refresh()).pack(side="left", padx=(16, 0))
+        ft = ttk.LabelFrame(win, text="Your links and info — added to every video (saved)", padding=8)
+        ft.pack(fill="x", padx=14, pady=(6, 0))
+        footer = tk.Text(ft, height=3, wrap="word")
+        footer.pack(fill="x")
+        footer.insert("1.0", self.s.get("desc_footer", ""))
+        cta_var = tk.StringVar(value=self.s.get("desc_cta", ""))
+        cr = ttk.Frame(ft)
+        cr.pack(fill="x", pady=(6, 0))
+        ttk.Label(cr, text="Extra line (optional)").pack(side="left")
+        ttk.Entry(cr, textvariable=cta_var, width=70).pack(side="left", padx=6)
+        pv = ttk.LabelFrame(win, text="Description (you can edit it here)", padding=8)
+        pv.pack(fill="both", expand=True, padx=14, pady=8)
+        box = tk.Text(pv, wrap="word", undo=True)
+        box.pack(fill="both", expand=True)
+        count = ttk.Label(win, foreground=theme.MUTED)
+        count.pack(anchor="e", padx=16)
+        chapters = describe.read_lines(folder, "chapters.txt")
+        credits = describe.read_lines(folder, "credits.txt")
+
+        def opts():
+            o = dict(desc_hashtags=n_var.get(), desc_learn=learn_var.get(), desc_chapters=chap_var.get(),
+                     desc_credits=cred_var.get(), desc_footer=footer.get("1.0", "end").strip(),
+                     desc_cta=cta_var.get().strip())
+            self.s.update(o)
+            return o
+
+        def refresh(*a):
+            try:
+                text = describe.compose(proj, opts(), chapters, credits)
+            except (tk.TclError, ValueError):
+                return
+            box.delete("1.0", "end")
+            box.insert("1.0", text)
+            n = len(text)
+            count.configure(text=f"{n:,} / 5,000 characters" + ("" if chapters else
+                            "   ·   chapters appear after the video is rendered"),
+                            foreground=theme.DANGER if n > 5000 else theme.MUTED)
+        footer.bind("<KeyRelease>", refresh)
+        cta_var.trace_add("write", refresh)
+        n_var.trace_add("write", refresh)
+        refresh()
+        bar = ttk.Frame(win, padding=(14, 4, 14, 14))
+        bar.pack(fill="x")
+
+        def ai():
+            url = self.ollama_url.get().strip()
+
+            def work():
+                llm = script_gen.Ollama(url)
+                llm.auto_model(self.model_var.get().strip(), log=self.log)
+                return describe.meta(llm, proj, log=self.log)
+
+            def done(m):
+                if m:
+                    proj["yt"] = m
+                    self.save_project(quiet=True)
+                    if win.winfo_exists():
+                        refresh()
+            self.run_bg("Writing the description", work, done)
+
+        def copy():
+            self.clipboard_clear()
+            self.clipboard_append(box.get("1.0", "end").strip())
+            self.log("Description copied.")
+
+        def save():
+            text = box.get("1.0", "end").strip() + "\n"
+            self.save_settings()
+            if not folder:
+                messagebox.showinfo("Description", "Render the video once first, then save the description.",
+                                    parent=win)
+                return
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "youtube_description.txt"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            self.log("Saved: the upload uses this description.")
+        ttk.Button(bar, text="✨ New hook, list and hashtags (AI)", command=ai).pack(side="left")
+        ttk.Button(bar, text="💾 Save for upload", style="Accent.TButton", command=save).pack(side="right")
+        ttk.Button(bar, text="📋 Copy", command=copy).pack(side="right", padx=8)
+        win.protocol("WM_DELETE_WINDOW", lambda: (opts(), self.save_settings(), win.destroy()))
 
     def open_storyboard(self):
         if not self.project or not self.project.get("slides"):
@@ -801,10 +926,81 @@ class App(tk.Tk):
             self.yt, _ = youtube.connect(settings.get("yt_client_secret", ""), log=self.log)
         return self.yt
 
+    def easy_queue(self, text=None, quiet=False):
+        """Add a video to the queue (with the Easy tab's choices right now). It starts by itself when nothing
+        else is running."""
+        text = (text if text is not None else self.easy_text.get("1.0", "end")).strip()
+        if not text:
+            if not quiet:
+                messagebox.showinfo("Queue", "Type a topic, a link or an article first.")
+            return False
+        self._collect_settings()
+        opts = {k: v for k, v in self.easy_options().items() if k not in ("review", "check_slides")}
+        self.batch_items.append({"text": text, "status": "waiting", "opts": opts})
+        self.batch_refresh()
+        if text == self.easy_text.get("1.0", "end").strip():
+            self.easy_text.delete("1.0", "end")
+            self._easy_detect()
+        self.log(f"Queued: {text[:70]}")
+        self._queue_next()
+        return True
+
+    def _queue_next(self):
+        """Start the queue if something is waiting and nothing is running."""
+        if self.busy or self.batch_running or not self.s.get("queue_autostart", True):
+            return
+        if any(it.get("status") == "waiting" for it in self.batch_items):
+            self.after(600, lambda: (not self.busy and not self.batch_running) and self.batch_start(quiet=True))
+
+    def suggest_related(self):
+        base = self.easy_text.get("1.0", "end").strip() or (self.project or {}).get("title", "")
+        if not base:
+            messagebox.showinfo("Suggest topics", "Type a topic first, or make a video, and I'll suggest more "
+                                                  "videos like it.")
+            return
+        url = self.ollama_url.get().strip()
+        avoid = [it["text"] for it in self.batch_items][-40:] + [base]
+
+        def work():
+            llm = script_gen.Ollama(url)
+            llm.auto_model(self.model_var.get().strip(), log=self.log)
+            return script_gen.ideas_from_topic(llm, base[:200], 6, "Mixed", avoid, log=self.log)
+        if self.busy:  # the AI writer is busy with a video: ask quietly on the side
+            self.run_side(work, self._show_related)
+        else:
+            self.run_bg("Thinking of related topics", work, self._show_related)
+
+    def _show_related(self, ideas):
+        for w in self.related_frame.winfo_children():
+            w.destroy()
+        if not ideas:
+            return
+        ttk.Label(self.related_frame, text="💡 More videos like this — click one to add it to the queue:",
+                  style="H.TLabel").pack(anchor="w")
+        row = ttk.Frame(self.related_frame)
+        row.pack(fill="x", pady=(4, 0))
+        for k, idea in enumerate(ideas[:6]):
+            title = idea["title"] if isinstance(idea, dict) else str(idea)
+
+            def add(t=title, btn_ref=[]):
+                if self.easy_queue(t, quiet=True) and btn_ref:
+                    btn_ref[0].configure(text="✓ " + t[:50], state="disabled")
+            b = ttk.Button(row, text="＋ " + (title if len(title) <= 52 else title[:50] + "…"),
+                           style="Small.TButton")
+            b.configure(command=lambda t=title, bb=b: add(t, [bb]))
+            b.grid(row=k // 2, column=k % 2, sticky="w", padx=(0, 10), pady=2)
+            if idea.get("hook") if isinstance(idea, dict) else False:
+                b.bind("<Enter>", lambda e, h=idea["hook"]: self.status.set(h))
+
     def easy_make(self):
         text = self.easy_text.get("1.0", "end").strip()
         if not text:
             messagebox.showinfo("Stick Explainer", "Type a topic first (or press 🎲 Give me an idea).")
+            return
+        if self.busy:  # something is already being made: queue this one instead of refusing
+            self.easy_queue()
+            messagebox.showinfo("Queued", "A video is already being made, so this one was added to the queue. "
+                                          "It starts by itself when the current one is done.")
             return
         opts = self.easy_options()
         self.s.update(voice=opts["voice"], voice2=opts["voice2"])
@@ -831,7 +1027,12 @@ class App(tk.Tk):
             extra = f"  Uploaded: {res['links'][0]}" if res.get("links") else ""
             self.easy_step.set(f"✅ Done! Your {fmt_ts(res['duration'])} video is ready.{extra}")
             self.easy_open.pack(side="left", padx=10)
-            open_path(res["video"])
+            if res.get("related"):
+                self._show_related(res["related"])
+            if any(it.get("status") == "waiting" for it in self.batch_items):
+                self._queue_next()  # carry on with the queue
+            else:
+                open_path(res["video"])
         self.easy_step.set("Starting…")
         self.easy_bar.configure(value=0)
         self.run_bg("Making your video",
@@ -1164,6 +1365,7 @@ class App(tk.Tk):
                                                    if self.s.get("use_lessons") else "",
                                                    review=self._review_outline if review else None,
                                                    verify_numbers=self.s.get("verify_numbers", True),
+                                                   yt_meta=self.s.get("desc_ai", True),
                                                    open_question=self.s.get("open_question", False),
                                                    no_filler=self.s.get("no_filler", True),
                                                    analogies=self.s.get("analogies", True),
@@ -1749,12 +1951,23 @@ class App(tk.Tk):
             self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", True))
         self.icons_on = tk.BooleanVar(value=self.s.get("icons", True))
         self.kin_on = tk.BooleanVar(value=self.s.get("kinetic", True))
+        rt = ttk.Frame(sm)
+        rt.pack(anchor="w", pady=(0, 4))
+        ttk.Label(rt, text="Graphics appear").pack(side="left")
+        self.REVEAL = {"Early — up within a second and stay (recommended)": "early",
+                       "When the narrator mentions them": "spoken", "All at once": "all"}
+        self.reveal_var = tk.StringVar(value=next((k for k, v in self.REVEAL.items()
+                                                   if v == self.s.get("reveal_timing", "early")),
+                                                  next(iter(self.REVEAL))))
+        ttk.Combobox(rt, textvariable=self.reveal_var, values=list(self.REVEAL), state="readonly", width=46).pack(
+            side="left", padx=8)
         ttk.Checkbutton(sm, text="Moving text — big punchline words appear as they're spoken", variable=self.kin_on
                         ).pack(anchor="w")
         ttk.Checkbutton(sm, text="Camera moves — a gentle push toward the graphic when it appears", variable=self.cam_on
                         ).pack(anchor="w")
-        ttk.Checkbutton(sm, text="Icon library — 2,000+ icons for things the built-in drawings don't cover "
-                                 "(Lucide, free for monetized videos)", variable=self.icons_on).pack(anchor="w")
+        ttk.Checkbutton(sm, text="Icon library — 2,000+ icons for things the built-in drawings don't cover, and a "
+                                 "picture for slides that only have a stick figure (Lucide, free for monetized "
+                                 "videos)", variable=self.icons_on).pack(anchor="w")
 
         b = ttk.LabelFrame(f, text="Pictures", padding=10)
         b.pack(fill="x", pady=10)
@@ -2055,6 +2268,11 @@ class App(tk.Tk):
                 extra = f"  ({it.get('error', '')[:80]})"
             self.batch_list.insert("end", f"{icons.get(it.get('status'), '?')}  {it['text'][:90]}{extra}")
         self.batch_save()
+        waiting = sum(1 for it in self.batch_items if it.get("status") == "waiting")
+        working = any(it.get("status") == "working" for it in self.batch_items)
+        if hasattr(self, "queue_var"):
+            self.queue_var.set((f"Queue: {waiting} waiting" if waiting else "") +
+                               (" · making one now" if working else "") + (" — open ›" if waiting or working else ""))
 
     def batch_add(self):
         lines = [l.strip() for l in self.batch_in.get("1.0", "end").splitlines() if l.strip()]
@@ -2184,9 +2402,12 @@ class App(tk.Tk):
         self.batch_running = False
         self.log("Batch will stop after the current video (⏹ Stop current job stops right away).")
 
-    def batch_start(self):
+    def batch_start(self, quiet=False):
+        if self.busy or self.batch_running:
+            return
         if not any(it.get("status") == "waiting" for it in self.batch_items):
-            messagebox.showinfo("Batch", "Add some topics or links to the queue first.")
+            if not quiet:
+                messagebox.showinfo("Batch", "Add some topics or links to the queue first.")
             return
         opts = dict(self.easy_options(), review=False, check_slides=False)  # batch runs unattended
         self._collect_settings()
@@ -2208,10 +2429,13 @@ class App(tk.Tk):
                 refresh()
                 n_left = sum(1 for x in self.batch_items if x.get("status") in ("waiting", "working"))
                 try:
-                    res = self.make_video_job(it["text"], opts, settings,
+                    item_opts = dict(opts, **(it.get("opts") or {}), review=False, check_slides=False)
+                    res = self.make_video_job(it["text"], item_opts, settings,
                                               lambda m: self.log(f"[batch, {n_left} left] {m}"),
                                               lambda f, m=None: self.progress(f, m), cancel)
                     it.update(status="done", video=res["video"], link=(res.get("links") or [""])[0])
+                    if res.get("related"):
+                        self.q.put(("call", lambda r=res["related"]: self._show_related(r)))
                     self.last_result = res
                     done_n += 1
                 except Exception as e:
@@ -2229,6 +2453,8 @@ class App(tk.Tk):
             self.batch_refresh()
             if n:
                 self.log(f"Batch finished {n} video(s).")
+            if not self.cancel_flag.is_set():
+                self._queue_next()  # anything added in the last moments
         self.run_bg("Running batch", work, done)
 
     # ------------------------------------------------------------ tab 7: channel
@@ -2532,6 +2758,7 @@ class App(tk.Tk):
                      section_colors=self.seccol_on.get(), backdrop=self.backdrop_on.get(),
                      balanced=self.bal_on.get(), combine_qa=self.qa_on.get(), auto_visuals=self.autov_on.get(),
                      camera_moves=self.cam_on.get(), icons=self.icons_on.get(), kinetic=self.kin_on.get(),
+                     reveal_timing=self.REVEAL.get(self.reveal_var.get(), "early"),
                      texture=self.texture_on.get(),
                      image_mode=self.img_mode.get(), comfy_url=self.comfy_url.get().strip(),
                      comfy_workflow=self.comfy_wf.get().strip(), fade=float(self.fade_var.get()),

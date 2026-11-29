@@ -178,8 +178,9 @@ def upload_result(yt, project, result, privacy="private", shorts=True, log=print
     desc_path = result.get("description")
     desc = open(desc_path, encoding="utf-8").read() if desc_path and os.path.isfile(desc_path) else ""
     title = project.get("title", "Video")
-    links = [upload(yt, result["video"], title, desc.split("\n", 2)[-1] if desc.startswith(title) else desc,
-                    project.get("tags", []), privacy, result.get("thumbnail"), result.get("srt"), lang, log=log,
+    from .describe import upload_tags
+    links = [upload(yt, result["video"], title, desc.split("\n", 2)[-1] if desc.startswith(title + "\n") else desc,
+                    upload_tags(project), privacy, result.get("thumbnail"), result.get("srt"), lang, log=log,
                     progress=progress, cancel=cancel, publish_at=publish_at)]
     now = dt.datetime.now().astimezone().isoformat(timespec="seconds")
     record_upload({"id": links[0].rsplit("/", 1)[-1], "title": title, "kind": "video", "uploaded": now,

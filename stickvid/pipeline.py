@@ -27,6 +27,10 @@ DEFAULTS = {
     "section_colors": True, "backdrop": True, "texture": True,   # livelier slides
     "balanced": True, "combine_qa": True, "auto_visuals": True,  # smarter layout
     "camera_moves": True, "icons": True,                         # push in toward graphics; Lucide icons
+    "reveal_timing": "early",
+    "desc_ai": True, "desc_hashtags": 3, "desc_learn": True, "desc_chapters": True, "desc_credits": True,
+    "desc_footer": "", "desc_cta": "",
+    "queue_autostart": True, "suggest_related": True,    # early | spoken | all — when graphics appear on a slide
     "open_question": False, "no_filler": True, "emphasis": True, "analogies": True, "recap": True,
     "kinetic": True,                   # start with a question; drop "stay tuned" lines
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
@@ -137,37 +141,65 @@ def venc_args(encoder, still=False):
     return ["-c:v", "libx264", "-preset", "veryfast", *(["-tune", "stillimage"] if still else []), "-crf", "21"]
 
 
-def encode_segment(img, wav, out, dur, settings, encoder, concat=None, clip=None):
-    """One slide -> one clip. Video comes from a still image, an animation list (concat), or a video clip."""
+CAM_SECS = 1.4    # camera push-in length
+CAM_ZOOM = 0.08   # how far it pushes in
+
+
+def camera_filter(W, H, dur, cam=None, slow=False):
+    """Smooth zoom done by ffmpeg on every output frame (30 fps), at double resolution so it moves in
+    quarter-pixel steps instead of jumping whole pixels. cam = (start seconds, focus 0..1 across the slide):
+    eases in toward the graphic and holds, top edge fixed so the headline stays. slow = gentle push over the
+    whole slide."""
+    Wd, Hd = W * 2, H * 2
+    z = "1"
+    if slow:
+        z = f"(1+0.05*t/{max(0.5, dur):.3f})"
+    if cam:
+        t0, fx = cam
+        p = f"clip((t-{t0:.3f})/{CAM_SECS},0,1)"
+        z = f"{z}*(1+{CAM_ZOOM}*(1-pow(1-{p},3)))"
+        lean = 0.5 + (fx - 0.5) * 0.7
+        x = f"clip(iw*{lean:.4f}-{Wd / 2:.0f},0,iw-{Wd})"
+        y = "0"
+    else:
+        x, y = f"(iw-{Wd})/2", f"(ih-{Hd})/2"
+    return (f"scale=w='trunc({Wd}*{z}/2)*2':h='trunc({Hd}*{z}/2)*2':eval=frame:flags=bicubic,"
+            f"crop={Wd}:{Hd}:x='{x}':y='{y}',scale={W}:{H}:flags=lanczos")
+
+
+def encode_segment(img, wav, out, dur, settings, encoder, concat=None, clip=None, cam=None):
+    """One slide -> one clip. Video comes from a still image, an animation list (concat), or a video clip.
+    cam: (seconds, focus x 0..1) for a smooth camera push toward the main graphic."""
     fps = settings["fps"]
     bg = THEMES.get(settings["theme"], THEMES["Paper"])["bg"].lstrip("#")
     fade = float(settings.get("fade", 0))
     W, H = settings["width"], settings["height"]
     zoom = settings.get("slow_zoom")
-    zp = (f"scale={W * 2}:{H * 2},zoompan=z='min(1+0.0004*on,1.08)':x='iw/2-(iw/zoom/2)':"
-          f"y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={fps}")
+    move = bool(zoom or cam) and not clip
     if clip:
         vin = ["-stream_loop", "-1", "-i", clip]
         vf = (f"fps={fps},scale={W}:{H}:force_original_aspect_ratio=decrease,"
               f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{bg}")
     elif concat:
         vin = ["-f", "concat", "-safe", "0", "-i", concat]
-        vf = f"fps={fps}," + (zp if zoom else f"scale={W}:{H}")
-    elif zoom:
-        frames = int(round(dur * fps))
-        vin = ["-i", img]
-        vf = (f"scale={W * 2}:{H * 2},zoompan=z='min(zoom+0.0004,1.08)':x='iw/2-(iw/zoom/2)':"
-              f"y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}")
+        vf = f"fps={fps}," + (camera_filter(W, H, dur, cam, zoom) if move else f"scale={W}:{H}")
     else:
         vin = ["-loop", "1", "-framerate", str(fps), "-i", img]
-        vf = f"scale={W}:{H}"
-    if fade > 0:
-        vf += f",fade=t=in:st=0:d={fade}:c=0x{bg}"
-    vf += ",format=yuv420p"
-    cmd = [ffmpeg_exe(), "-y", "-hide_banner", *vin, "-i", wav, "-map", "0:v", "-map", "1:a", "-vf", vf,
-           "-af", "apad", "-t", f"{dur:.3f}", "-r", str(fps), *venc_args(encoder, still=not (clip or concat)),
-           "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", out]
-    run_quiet(cmd)
+        vf = camera_filter(W, H, dur, cam, zoom) if move else f"scale={W}:{H}"
+    tail = (f",fade=t=in:st=0:d={fade}:c=0x{bg}" if fade > 0 else "") + ",format=yuv420p"
+
+    def cmd(v):
+        return [ffmpeg_exe(), "-y", "-hide_banner", *vin, "-i", wav, "-map", "0:v", "-map", "1:a", "-vf", v + tail,
+                "-af", "apad", "-t", f"{dur:.3f}", "-r", str(fps),
+                *venc_args(encoder, still=not (clip or concat or move)),
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", out]
+    try:
+        run_quiet(cmd(vf))
+    except RuntimeError:
+        if not move:
+            raise
+        # an older ffmpeg without per-frame scaling: make the slide without the camera move
+        run_quiet(cmd(f"fps={fps},scale={W}:{H}" if concat else f"scale={W}:{H}"))
     return out
 
 
@@ -370,7 +402,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             p = fp
         rv = []
         if s.get("animate") and not generated[i] and not clips[i]:
-            rv = animate.reveal_schedule(sl, wav_duration(voice_wavs[-1]))
+            rv = animate.reveal_schedule(sl, wav_duration(voice_wavs[-1]), mode=s.get("reveal_timing", "early"))
             pops = [(t, "pop") for t, iid in rv if iid[0] in ("prop", "above", "holding")][:3]
             if pops and s.get("sfx") == "more":
                 pp = p[:-4] + f"_pops{_h(pops)}.wav"
@@ -399,28 +431,30 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     vkey = [s["fps"], s["fade"], s["slow_zoom"], encoder, s["width"], s["height"], s["theme"]]
     plan, jobs = [], []
     for i, sl in enumerate(slides):
-        concat_text, akey = None, "still"
+        concat_text, akey, cam = None, "still", None
         if clips[i]:
             akey = "clip:" + clips[i]
         elif s.get("animate") and not generated[i] and animate.can_animate(sl):
             tl = animate.slide_timeline(sl, voice_wavs[i], max(0.2, durs[i] - leads[i]), seed=i * 13 + 7,
-                                        reveals=reveals[i], grow_on=s.get("animate_charts", True),
-                                        cam_on=s.get("camera_moves", True))
+                                        reveals=reveals[i], grow_on=s.get("animate_charts", True))
             if leads[i]:
                 tl = [((False, False, False, 0), leads[i])] + tl
-            akey = _h(tl, imgs[i])
+            target = animate.camera_target(sl) if s.get("camera_moves", True) else None
+            t_cam = next((t for t, rid in reveals[i] if rid == target), None) if target else None
+            if t_cam is not None:  # the camera is moved smoothly by ffmpeg, not drawn frame by frame
+                from .slide import camera_focus
+                cam = (round(leads[i] + t_cam, 3), round(camera_focus(sl, style, target), 4))
+            akey = _h(tl, imgs[i], cam)
         p = os.path.join(out_dir, "segments", f"{i + 1:04d}_{_h(imgs[i], wavs[i], durs[i], vkey, akey)}.mp4")
         concat = None
         if not os.path.isfile(p) and akey != "still" and not clips[i]:
             key = os.path.basename(imgs[i])[:-4]
-            sj, concat_text = animate.frame_jobs(sl, os.path.join(out_dir, "frames"), key, tl, reveals[i],
-                                                 cam_id=animate.camera_target(sl) if s.get("camera_moves", True)
-                                                 else None)
+            sj, concat_text = animate.frame_jobs(sl, os.path.join(out_dir, "frames"), key, tl, reveals[i])
             jobs += [(sl, style, path, anim) for path, anim in sj]
             concat = os.path.join(out_dir, "frames", f"{i + 1:04d}.txt")
             with open(concat, "w", encoding="utf-8") as f:
                 f.write(concat_text)
-        plan.append((i, p, concat))
+        plan.append((i, p, concat, cam))
         segs.append(p)
 
     workers = int(s.get("workers") or 0) or max(1, min(8, (os.cpu_count() or 2) - 1))
@@ -428,12 +462,13 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         log(f"Drawing {len(jobs)} animation frames on {workers} CPU core(s)…")
         run_parallel(_render_job, jobs, workers, processes=True, check=check,
                      on_done=lambda k: prog("Drawing animation frames", k, len(jobs), 0.55, 0.72))
-    todo = [(i, p, concat) for i, p, concat in plan if not os.path.isfile(p)]
+    todo = [item for item in plan if not os.path.isfile(item[1])]
     enc_workers = 2 if encoder == "nvenc" else max(1, min(3, workers))
 
     def enc(item):
-        i, p, concat = item
-        encode_segment(imgs[i], wavs[i], p + ".part.mp4", durs[i], s, encoder, concat=concat, clip=clips[i])
+        i, p, concat, cam = item
+        encode_segment(imgs[i], wavs[i], p + ".part.mp4", durs[i], s, encoder, concat=concat, clip=clips[i],
+                       cam=cam)
         os.replace(p + ".part.mp4", p)
     run_parallel(enc, todo, enc_workers, processes=False, check=check,
                  on_done=lambda k: prog("Encoding clips", k, len(todo), 0.72, 0.88))
@@ -486,12 +521,12 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     chapters = [c for c, e in zip(chapters, ends) if e - c[0] >= 10 or c[0] == 0.0]
     if len(chapters) >= 3:
         chap_lines = [f"{fmt_ts(ts)} {name}" for ts, name in chapters]
+    from .describe import compose
+    for name, lines in (("chapters.txt", chap_lines), ("credits.txt", credits)):  # for the Description window
+        with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + ("\n" if lines else ""))
     with open(os.path.join(out_dir, "youtube_description.txt"), "w", encoding="utf-8") as f:
-        f.write(project.get("title", "") + "\n\n" + project.get("description", "") + "\n\n")
-        if chap_lines:
-            f.write("Chapters\n" + "\n".join(chap_lines) + "\n")
-        if credits:
-            f.write("\nImage credits (Wikimedia Commons)\n" + "\n".join(credits) + "\n")
+        f.write(compose(project, s, chap_lines, credits))
 
     # 5. join + music + optional burned subtitles
     check()

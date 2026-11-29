@@ -131,6 +131,25 @@ def auto_visual(sl):
     return None
 
 
+STOP = set("""a an the and or but so of to in on at for with from by as is are was were be been it its this that these
+those what why how when where who which your you we our they their his her them us my me i not no yes more most very
+than then just only also into over under about after before up down out off again new old big small first last one two
+three part how much many does did do can could would should will""".split())
+
+
+def icon_for(sl):
+    """An icon for a plain slide, from a clear word in its headline (or, failing that, its narration)."""
+    from .icons import find_strict
+    for text in (sl.get("caption") or "", (sl.get("narration") or "")[:160]):
+        words = [w.strip(".,;:!?\"'()“”’").lower() for w in text.split()]
+        words = [w for w in words if len(w) > 2 and w not in STOP]
+        for w in sorted(words, key=len, reverse=True):
+            ic = find_strict(w)
+            if ic:
+                return {"name": "icon:" + ic, "label": w.capitalize(), "_auto": True}
+    return None
+
+
 def prepare(slides, settings):
     out = [copy.deepcopy(s) for s in slides]
     if settings.get("no_filler", True) and not settings.get("_own_script"):
@@ -161,6 +180,15 @@ def prepare(slides, settings):
             sl["props"] = [v]
             for f in sl.get("figures") or []:
                 f.pop("position", None)
+        if settings.get("icons", True):
+            for sl in out:  # a slide with just a stick figure gets a picture of what it's about
+                if not sl.get("props") and not sl.get("_endscreen") and sl.get("figures"):
+                    ic = icon_for(sl)
+                    if ic:
+                        sl["props"] = [ic]
+                        for f in sl["figures"]:
+                            if not (f.get("holding") or f.get("above")):
+                                f.pop("position", None)
     if settings.get("combine_qa", True) and settings.get("animate", True):
         out = combine_qa(out)
     return out

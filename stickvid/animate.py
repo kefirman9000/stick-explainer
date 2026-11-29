@@ -33,11 +33,49 @@ def loudness_track(wav_path, tick=TICK):
     return rms > thresh
 
 
-def reveal_schedule(slide, speech_dur):
-    """[(seconds from speech start, item id)] — items pop in as the narration mentions them."""
+def reveal_schedule(slide, speech_dur, mode="early"):
+    """[(seconds from speech start, item id)].
+    mode "early": graphics come in within the first second or so and stay (whiteboard lines fill in over the
+    first half of the line) — the slide is never empty for long. "spoken": each thing appears when the narration
+    mentions it. "all": everything is there from the start. Kinetic text always follows the speech, and the
+    answer of a joined question-and-answer slide always waits for the answer."""
     items = reveal_items(slide)
     if not items:
         return []
+    out = _spoken_schedule(slide, items, speech_dur)
+    if mode == "spoken":
+        return out
+    from .diagrams import resolve
+    props = [p for p in (slide.get("props") or []) if isinstance(p, dict)][:4]
+    part_t = next((t for t, rid in out if rid == ("part", 2)), None)
+    lines = sorted([r for r in out if r[1][0] == "line"], key=lambda r: (r[1][1], r[1][2]))
+    early, k = [], 0
+    for t, rid in out:
+        kind = rid[0]
+        if kind == "part":
+            early.append((t, rid))
+            continue
+        p = props[rid[1]] if kind in ("prop", "line") and rid[1] < len(props) else {}
+        if resolve((p.get("name") or "").lower()) == "kinetic":
+            early.append((t, rid))  # words keep pace with the speech
+            continue
+        if p.get("_part") == 2 and part_t is not None:
+            early.append((max(part_t + 0.3, min(t, part_t + 0.8)), rid))
+            continue
+        if kind == "line":
+            j = lines.index((t, rid))
+            gap = min(1.1, max(0.35, speech_dur * 0.45 / max(1, len(lines))))
+            new = 0.5 + j * gap
+        elif mode == "all":
+            new = 0.0
+        else:
+            new = 0.35 + 0.45 * k
+            k += 1
+        early.append((min(t, new), rid))
+    return sorted(early, key=lambda r: r[0])
+
+
+def _spoken_schedule(slide, items, speech_dur):
     text = (slide.get("narration") or "").lower()
     L = max(1, len(text))
     out, unmatched = [], 0
