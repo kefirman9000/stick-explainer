@@ -34,6 +34,11 @@ DEFAULTS = {
     "wiki_images": True,          # pictures from the topic's Wikipedia article (free for monetized videos only)
     "wiki_images_every": 2,       # at most one slide in N gets one
     "photo_allow_sa": False,      # also allow CC BY-SA pictures (off: public domain, CC0, CC BY only)
+    "src_nasa": True,             # when Commons has nothing: NASA Image Library (public domain; no people/logos)
+    "src_openverse": True,        # Openverse: CC0 / public domain / CC BY with commercial use (no people/logos)
+    "src_smithsonian": True,      # Smithsonian Open Access, CC0 only (needs the free api.data.gov key below)
+    "src_met": True,              # The Met Open Access: public-domain artworks (CC0)
+    "si_api_key": "",             # free key from https://api.data.gov/signup/
     "photo_captions": True,
     "photo_style": "mixed",       # mixed | framed | polaroid | full — how photos are shown
     "picture_amount": "some",     # some | lots — lots: plain slides also get a matching real photo       # a short caption under each photo saying what it shows
@@ -173,6 +178,27 @@ def camera_filter(W, H, dur, cam=None, slow=False):
         x, y = f"(iw-{Wd})/2", f"(ih-{Hd})/2"
     return (f"scale=w='trunc({Wd}*{z}/2)*2':h='trunc({Hd}*{z}/2)*2':eval=frame:flags=bicubic,"
             f"crop={Wd}:{Hd}:x='{x}':y='{y}',scale={W}:{H}:flags=lanczos")
+
+
+def picture_license_text(credits, s):
+    """picture_licenses.txt: every picture with its source, license, author and page."""
+    lic = "public domain, CC0, CC BY or CC BY-SA" if s.get("photo_allow_sa") else "public domain, CC0 or CC BY"
+    head = ("Pictures in this video. Every one is free for any use including monetized videos (" + lic + ");\n"
+            "the credit lines are also in the YouTube description. Each line: what it was for, then the author,\n"
+            "license and source ('via ...'), then the page to check it on.\n\n"
+            "Sources and what was checked:\n"
+            "- Wikimedia Commons: license read from each file; files with personality-rights or trademark warnings\n"
+            "  are never used.\n"
+            "- NASA Image Library: NASA pictures are generally not copyrighted; pictures of people, NASA logos/\n"
+            "  insignia, and anything crediting someone else or mentioning copyright are skipped.\n"
+            "- Openverse: only CC0 / public domain / CC BY" + (" / CC BY-SA" if s.get("photo_allow_sa") else "")
+            + " marked for commercial use; pictures tagged with people or\n"
+            "  logos are skipped. Openverse gathers licenses from other sites, so check the page for important uses.\n"
+            "- Smithsonian Open Access: only media marked CC0.\n"
+            "- The Met Open Access: only objects marked public domain (CC0).\n"
+            "CC0 and public domain cover copyright only; trademarks, people and some buildings can carry other\n"
+            "rights, which is why those are avoided.\n\n")
+    return head + ("\n".join(credits) if credits else "(no real pictures)") + "\n"
 
 
 def add_more_pictures(project, slides, s, out_dir, credits, log=print, check=None):
@@ -381,6 +407,11 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     n = len(slides)
     from . import commons
     commons.ALLOW_SA = bool(s.get("photo_allow_sa", False))
+    from . import imagesources
+    imagesources.ALLOW_SA = commons.ALLOW_SA
+    imagesources.SI_KEY = str(s.get("si_api_key", "") or "")
+    for k in imagesources.ORDER:
+        imagesources.ENABLED[k] = bool(s.get("src_" + k, True))
     for sl in slides:
         if not s.get("real_pictures"):
             sl["props"] = [p for p in sl["props"] if p.get("name") != "photo"]
@@ -403,13 +434,11 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     if s.get("real_pictures") and s.get("picture_amount", "some") == "lots":
         add_more_pictures(project, slides, s, out_dir, credits, log, check)
     if credits:
-        log(f"Real pictures: {len(credits)} found on Wikimedia Commons")
+        from collections import Counter
+        by = Counter(imagesources.source_of(c) or "Wikimedia Commons" for c in credits)
+        log(f"Real pictures: {len(credits)} (" + ", ".join(f"{v} from {k}" for k, v in by.items()) + ")")
     with open(os.path.join(out_dir, "picture_licenses.txt"), "w", encoding="utf-8") as f:
-        f.write("Pictures in this video, all from Wikimedia Commons, all free for any use including monetized "
-                "videos\n(" + ("public domain, CC0, CC BY or CC BY-SA" if s.get("photo_allow_sa") else
-                                "public domain, CC0 or CC BY") + "; credit lines are in the YouTube description).\n"
-                "Files Commons marks with personality-rights or trademark warnings are never used.\n\n"
-                + ("\n".join(credits) if credits else "(no real pictures)") + "\n")
+        f.write(picture_license_text(credits, s))
 
     # 1. images
     t0 = time.time()

@@ -104,7 +104,7 @@ def compose(project, opts=None, chapters=(), credits=()):
     if o["desc_footer"].strip():
         parts.append(o["desc_footer"].strip())
     if o["desc_credits"] and credits:
-        parts.append("Image credits (Wikimedia Commons)\n" + "\n".join(credits))
+        parts.append("Image credits\n" + "\n".join(credits))
     tags = hashtags_for(project, o["desc_hashtags"])
     if tags:
         parts.append(" ".join(tags))

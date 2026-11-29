@@ -514,7 +514,7 @@ class App(tk.Tk):
         self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", True))
         chk = ttk.Frame(g)
         chk.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        ttk.Checkbutton(chk, text="Real photos from Wikimedia", variable=self.pics_on).pack(side="left")
+        ttk.Checkbutton(chk, text="Real photos (free licenses)", variable=self.pics_on).pack(side="left")
         ttk.Checkbutton(chk, text="Pictures from the Wikipedia article", variable=self.wiki_on).pack(side="left",
                                                                                                padx=(16, 0))
         self.lots_on = tk.BooleanVar(value=self.s.get("picture_amount", "some") == "lots")
@@ -1983,7 +1983,7 @@ class App(tk.Tk):
             ttk.Radiobutton(b, text=txt, variable=self.img_mode, value=val).pack(anchor="w")
         if not hasattr(self, "pics_on"):
             self.pics_on = tk.BooleanVar(value=self.s.get("real_pictures", True))
-        ttk.Checkbutton(b, text="Mix in real pictures from Wikimedia Commons (maps, places, objects — free licenses, "
+        ttk.Checkbutton(b, text="Mix in real pictures (Wikimedia Commons first, then NASA, Openverse, Smithsonian, The Met; free licenses, "
                                 "credits added to the description)", variable=self.pics_on).pack(anchor="w", pady=(6, 0))
         if not hasattr(self, "wiki_on"):
             self.wiki_on = tk.BooleanVar(value=self.s.get("wiki_images", True))
@@ -2008,7 +2008,7 @@ class App(tk.Tk):
         ttk.Combobox(pr, textvariable=self.photo_style_var, values=list(self.PHOTO_STYLES), state="readonly",
                      width=20).pack(side="left")
         self.cap_photo_on = tk.BooleanVar(value=self.s.get("photo_captions", True))
-        ttk.Checkbutton(b, text="Caption under each photo saying what it shows (from its Wikimedia description)",
+        ttk.Checkbutton(b, text="Caption under each photo saying what it shows (from its description at the source)",
                         variable=self.cap_photo_on).pack(anchor="w", pady=(2, 0))
         self.cred_on = tk.BooleanVar(value=self.s.get("credits_on_screen", True))
         ttk.Checkbutton(b, text="Short credit in the corner of each photo (“Photo: Jane Doe · CC BY 4.0”; the full credit is in the description)",
@@ -2020,6 +2020,23 @@ class App(tk.Tk):
         ttk.Label(b, text="Every picture is checked: free for monetized videos, no personality-rights or trademark "
                           "warnings; each render saves picture_licenses.txt with the license of every picture.",
                   foreground=theme.MUTED).pack(anchor="w")
+        sr = ttk.Frame(b)
+        sr.pack(anchor="w", pady=(6, 0))
+        ttk.Label(sr, text="When Wikimedia has nothing, also look in:").pack(side="left")
+        self.src_vars = {}
+        for k, txt in [("nasa", "NASA"), ("openverse", "Openverse"), ("smithsonian", "Smithsonian"),
+                       ("met", "The Met")]:
+            self.src_vars[k] = tk.BooleanVar(value=self.s.get("src_" + k, True))
+            ttk.Checkbutton(sr, text=txt, variable=self.src_vars[k]).pack(side="left", padx=(10, 0))
+        kr = ttk.Frame(b)
+        kr.pack(anchor="w", pady=(2, 0))
+        ttk.Label(kr, text="Smithsonian API key (free from api.data.gov/signup)").pack(side="left")
+        self.si_key = tk.StringVar(value=self.s.get("si_api_key", ""))
+        ttk.Entry(kr, textvariable=self.si_key, width=44, show="•").pack(side="left", padx=6)
+        ttk.Label(b, text="NASA: public domain, no people or logos · Openverse: CC0 / public domain / CC BY for "
+                          "commercial use, no people or logos · Smithsonian: CC0 only · The Met: public-domain "
+                          "artworks. Each credit says which source it came from.",
+                  foreground=theme.MUTED, wraplength=1100, justify="left").pack(anchor="w")
         cf = ttk.Frame(b)
         cf.pack(fill="x", pady=(8, 0))
         ttk.Label(cf, text="ComfyUI URL").pack(side="left")
@@ -2826,6 +2843,10 @@ class App(tk.Tk):
             s["real_pictures"] = self.pics_on.get()
             s["wiki_images"] = self.wiki_on.get()
             s["photo_allow_sa"] = self.sa_on.get()
+            for k, v in getattr(self, "src_vars", {}).items():
+                s["src_" + k] = v.get()
+            if hasattr(self, "si_key"):
+                s["si_api_key"] = self.si_key.get().strip()
             s["credits_on_screen"] = self.cred_on.get()
             s["photo_captions"] = self.cap_photo_on.get()
             s["picture_amount"] = "lots" if self.lots_on.get() else "some"

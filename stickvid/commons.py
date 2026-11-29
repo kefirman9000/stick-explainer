@@ -64,14 +64,25 @@ def caption_from(meta, file_title=""):
     return ""
 
 
+SHORT_SOURCE = [("Wikimedia Commons", "Wikimedia"), ("NASA Image Library", "NASA"),
+                ("Smithsonian Open Access", "Smithsonian"), ("The Met Open Access", "The Met")]
+
+
 def short_credit(credit):
-    """'Jane Doe, CC BY 4.0, via Wikimedia Commons' -> 'Photo: Jane Doe · CC BY 4.0' (the full line stays in the
-    description)."""
+    """'Jane Doe, CC BY 4.0, via Wikimedia Commons' -> 'Photo: Jane Doe · CC BY 4.0 · Wikimedia' (the full line
+    stays in the description). Openverse pictures name the site they came from ('· Flickr')."""
     parts = [x.strip() for x in str(credit or "").split(", ")]
+    src = ""
     if parts and parts[-1].lower().startswith("via "):
+        via = parts[-1][4:].strip()
         parts = parts[:-1]
+        m = re.match(r"Openverse \((.+)\)$", via)
+        src = m.group(1) if m else dict(SHORT_SOURCE).get(via, via)
     if len(parts) >= 2:
-        return f"Photo: {', '.join(parts[:-1])} · {parts[-1]}"
+        who = ", ".join(parts[:-1])
+        if src and who.lower().startswith(src.lower()):
+            src = ""
+        return f"Photo: {who} · {parts[-1]}" + (f" · {src}" if src else "")
     return f"Photo: {credit}" if credit else ""
 
 
@@ -119,7 +130,10 @@ def fetch_photo(query, folder, log=print):
     """Download the best match for a query. Returns (path, credit, page url) or (None, None, None).
     The picture's caption is in LAST_CAPTION[query]."""
     os.makedirs(folder, exist_ok=True)
-    key = hashlib.sha1((query.lower() + ("|sa" if ALLOW_SA else "")).encode()).hexdigest()[:12]
+    from . import imagesources
+    imagesources.ALLOW_SA = ALLOW_SA
+    key = hashlib.sha1((query.lower() + ("|sa" if ALLOW_SA else "") + "|" + imagesources.signature()
+                        ).encode()).hexdigest()[:12]
     meta_path = os.path.join(folder, key + ".txt")
     img_path = os.path.join(folder, key + ".jpg")
     if os.path.isfile(img_path) and os.path.isfile(meta_path):
@@ -127,16 +141,33 @@ def fetch_photo(query, folder, log=print):
         LAST_CAPTION[query] = cap
         return img_path, credit, page
     try:
-        hits = search(query)
+        hits = search(query)[:3]
     except Exception as e:
-        log(f"  picture search failed for '{query}': {e.__class__.__name__}")
-        return None, None, None
-    for h in hits[:3]:
+        log(f"  Wikimedia Commons search failed for '{query}': {e.__class__.__name__}")
+        hits = []
+    if not hits:  # nothing free on Commons: NASA, Openverse, Smithsonian, The Met (whichever are on)
+        hits = imagesources.search_all(query, log)[:4]
+    from PIL import Image
+    import io
+    for h in hits:
+        im = None
+        for u in h.get("urls") or [h["url"]]:
+            try:
+                r = requests.get(u, headers=UA, timeout=60)
+                if r.status_code != 200:
+                    continue
+                im = Image.open(io.BytesIO(r.content)).convert("RGB")
+                if im.width < 640 or im.height < 400:
+                    im = None
+                    continue
+                break
+            except Exception:
+                im = None
+        if im is None:
+            continue
         try:
-            data = requests.get(h["url"], headers=UA, timeout=60).content
-            from PIL import Image
-            import io
-            im = Image.open(io.BytesIO(data)).convert("RGB")
+            if max(im.size) > 2400:
+                im.thumbnail((2400, 2400))
             im.save(img_path, quality=92)
             with open(meta_path, "w", encoding="utf-8") as f:
                 f.write(h["credit"] + "\n" + h["page"] + "\n" + h.get("caption", ""))
