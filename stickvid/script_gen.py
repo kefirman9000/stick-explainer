@@ -171,7 +171,7 @@ class Ollama:
         self.model = default
         return self.model
 
-    def chat_json(self, system, user, retries=3, log=print, cancel=None):
+    def chat_json(self, system, user, retries=3, log=print, cancel=None, num_ctx=None):
         last = None
         for attempt in range(retries):
             if cancel and cancel():
@@ -183,7 +183,7 @@ class Ollama:
             try:
                 r = requests.post(self.url + "/api/chat", json={
                     "model": self.model, "messages": msgs, "stream": False, "format": "json",
-                    "options": {"temperature": self.temperature, "num_ctx": self.num_ctx},
+                    "options": {"temperature": self.temperature, "num_ctx": max(self.num_ctx, num_ctx or 0)},
                 }, timeout=self.timeout)
                 r.raise_for_status()
                 text = r.json()["message"]["content"]
@@ -194,6 +194,39 @@ class Ollama:
                 last = str(e)[:120]
                 log(f"  model reply wasn't usable JSON, retrying ({attempt + 1}/{retries})")
         raise OllamaError(f"Model kept returning invalid JSON: {last}")
+
+
+NARRATION_KEYS = ("narration", "text", "voiceover", "voice_over", "script", "line", "dialogue", "spoken", "speech",
+                  "content", "words", "say", "narrator")
+
+
+def find_slides(data):
+    """The list of slides in whatever shape the model replied with: {"slides": [...]}, a bare list,
+    {"section": {"slides": [...]}}, {"scenes": [...]}, or just a list of narration strings."""
+    def looks_like_slides(v):
+        return isinstance(v, list) and v and all(isinstance(x, (dict, str)) for x in v) and any(
+            isinstance(x, str) or any(k in x for k in NARRATION_KEYS) for x in v)
+    if looks_like_slides(data):
+        return [x if isinstance(x, dict) else {"narration": x} for x in data]
+    if isinstance(data, dict):
+        for k in ("slides", "scenes", "items", "lines", "narration", "section", "script", "content"):
+            v = data.get(k)
+            if looks_like_slides(v):
+                return [x if isinstance(x, dict) else {"narration": x} for x in v]
+        for v in data.values():  # one level deeper, e.g. {"section": {"slides": [...]}}
+            found = find_slides(v) if isinstance(v, (dict, list)) else None
+            if found:
+                return found
+    return []
+
+
+def ctx_for(prompt, out_words):
+    """A context window big enough for this prompt and its reply (JSON scenes add ~3 tokens per word)."""
+    need = len(prompt) / 3.2 + out_words * 3.2 + 600
+    for size in (8192, 12288, 16384, 24576, 32768):
+        if need <= size:
+            return size
+    return 32768
 
 
 def parse_json(text):
@@ -216,7 +249,8 @@ def word_count(t):
 def clean_slide(s, section=""):
     if not isinstance(s, dict):
         return None
-    narration = re.sub(r"\s+", " ", str(s.get("narration") or s.get("text") or "")).strip()
+    narration = next((s[k] for k in NARRATION_KEYS if isinstance(s.get(k), str) and s[k].strip()), "")
+    narration = re.sub(r"\s+", " ", str(narration)).strip()
     narration = re.sub(r"\[[^\]]*\]|\*+", "", narration).strip()
     if not narration:
         return None
@@ -426,9 +460,14 @@ Target: about {words} words of narration split into about {n_slides} slides.
 Return JSON: {{"slides": [ ... ]}}"""
     best = []
     for attempt in range(2):
-        data = llm.chat_json(system, user, log=log, cancel=cancel)
-        slides = data.get("slides") if isinstance(data, dict) else data
-        out = [clean_slide(s, sec["title"]) for s in (slides or []) if isinstance(s, dict)]
+        try:
+            data = llm.chat_json(system, user, log=log, cancel=cancel, num_ctx=ctx_for(system + user, words))
+        except OllamaError as e:
+            if "Cancelled" in str(e) or "Can't reach" in str(e):
+                raise
+            log(f"  section {idx + 1}: {e}")
+            data = None
+        out = [clean_slide(s, sec["title"]) for s in find_slides(data)]
         out = [s for s in out if s]
         got = sum(word_count(s["narration"]) for s in out)
         if got > sum(word_count(s["narration"]) for s in best):
@@ -439,8 +478,44 @@ Return JSON: {{"slides": [ ... ]}}"""
         user += (f"\n\nYour previous attempt had only {got} words. Write the FULL section: about {words} words "
                  f"across about {n_slides} slides, with concrete facts, examples and explanations.")
     if not best:
-        raise OllamaError(f"Section {idx + 1} came back empty")
+        best = narration_only_section(llm, outline, idx, words, prev_tail, log, cancel, language)
     return best
+
+
+def narration_only_section(llm, outline, idx, words, prev_tail, log=print, cancel=None, language=""):
+    """Last try for a section the model keeps getting wrong: ask only for the spoken lines (a much simpler
+    reply), then pick the pictures afterwards. Returns [] if even that fails."""
+    sec = outline["sections"][idx]
+    log(f"  section {idx + 1} came back empty — trying a simpler way (narration first, pictures after)")
+    user = (f"Video title: {outline['title']}\nWrite the narration for the section \"{sec['title']}\" — "
+            f"{sec.get('summary', '')}\nKey points: {json.dumps(sec.get('key_points', []))}\n"
+            f"About {words} words in total, as short paragraphs of 25-60 words each."
+            + (f'\nThe previous part ended with: "{prev_tail}". Continue from there.' if prev_tail else "")
+            + f"\n{lang_rule(language)}\nReturn JSON: {{\"lines\": [\"first paragraph\", \"second paragraph\", ...]}}")
+    try:
+        data = llm.chat_json("You write narration for educational explainer videos. Reply with JSON only.", user,
+                             log=log, cancel=cancel, num_ctx=ctx_for(user, words // 2))
+    except OllamaError as e:
+        if "Cancelled" in str(e) or "Can't reach" in str(e):
+            raise
+        return []
+    lines = [s.get("narration") or next((s[k] for k in NARRATION_KEYS if isinstance(s.get(k), str)), "")
+             for s in find_slides(data)]
+    lines = [l.strip() for l in lines if isinstance(l, str) and l.strip()]
+    if not lines:
+        return []
+    try:
+        slides = scenes_for_narrations(llm, lines, outline["title"], log=log, cancel=cancel)
+    except OllamaError as e:
+        if "Cancelled" in str(e):
+            raise
+        slides = []
+    if len(slides) != len(lines):
+        slides = [clean_slide({"narration": c, **heuristic_scene(c, i)}) for i, c in enumerate(lines)]
+    for sl in slides:
+        if sl:
+            sl["section"] = sec["title"]
+    return [sl for sl in slides if sl]
 
 
 def scenes_for_narrations(llm, narrations, title, log=print, cancel=None, batch=8):
@@ -459,7 +534,7 @@ Return JSON: {{"slides": [ ... exactly {len(part)} slides in the same order ... 
         try:
             data = llm.chat_json("You storyboard stick-figure explainer videos. Reply with JSON only.", user,
                                  log=log, cancel=cancel)
-            slides = data.get("slides", []) if isinstance(data, dict) else data
+            slides = find_slides(data)
         except OllamaError as e:
             if "Cancelled" in str(e) or "reach" in str(e):
                 raise
@@ -510,12 +585,18 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
         sec_slides = write_section(llm, outline, i, share, tone, prev_tail, log=log, cancel=cancel,
                                    source=source, fmt=fmt, speakers=speakers, language=language, photos=photos,
                                    lessons=lessons)
+        if not sec_slides:
+            log(f"⚠ Skipped section {i + 1} ({sec['title']}): the AI writer didn't return anything usable. "
+                "The rest of the video is fine; try a bigger model in the Script tab if this keeps happening.")
         for sl in sec_slides:
             if sl.get("speaker") not in speakers:
                 sl["speaker"] = speakers[0]
         slides.extend(sec_slides)
         if progress:
             progress((i + 1) / n * (0.85 if factcheck else 1.0))
+    if not slides:
+        raise OllamaError("The AI writer didn't return any usable slides. Check that Ollama is running and the "
+                          "model in the Script tab works (try 'Check my setup'), or pick a bigger model.")
     if factcheck:
         fact_check(llm, slides, outline, source, log=log, cancel=cancel, language=language)
         if progress:
