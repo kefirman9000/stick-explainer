@@ -383,10 +383,14 @@ class App(tk.Tk):
                                                                                             sticky="w")
         ttk.Label(o, text="Voice", font=big).grid(row=0, column=4, sticky="w", padx=(30, 8))
         self.easy_voice = tk.StringVar(value=self.s.get("easy_voice") or next(iter(self.EASY_VOICES)))
-        self.easy_voice_box = ttk.Combobox(o, textvariable=self.easy_voice, state="readonly", width=26, font=big,
-                                           values=self._easy_voice_names(), height=16)
+        self.easy_vfilter = tk.StringVar(value=self.s.get("easy_voice_filter", "Best picks"))
+        self.easy_voice_box = ttk.Combobox(o, textvariable=self.easy_voice, state="readonly", width=34, font=big,
+                                           values=self._easy_voice_names(), height=20,
+                                           postcommand=lambda: self.easy_voice_box.configure(
+                                               values=self._easy_voice_names()))
         self.easy_voice_box.grid(row=0, column=5, sticky="w")
-        if self.easy_voice.get() not in self._easy_voice_names():
+        if self.easy_voice.get() not in self.EASY_VOICES and self.easy_voice.get() != self.SIGNATURE \
+                and not self.s.get("easy_voice_id"):
             self.easy_voice.set(next(iter(self.EASY_VOICES)))
         ttk.Button(o, text="▶", width=3, command=lambda: self._speak(
             "Hi! This is how I'll sound in your video.", self._easy_voice_id())).grid(row=0, column=6, padx=6)
@@ -398,6 +402,7 @@ class App(tk.Tk):
                                 values=list(tts.LANGUAGE_VOICES))
         lang_box.pack(side="left")
         lang_box.bind("<<ComboboxSelected>>", lambda e: self._lang_changed())
+        self._build_easy_voices(f, big)
         o3 = ttk.Frame(f)
         o3.pack(fill="x", pady=(6, 2))
         ttk.Label(o3, text="Script", font=big, width=7).pack(side="left")
@@ -454,6 +459,81 @@ class App(tk.Tk):
                           "The first video takes longer: the AI writer and the voice download once.",
                   style="Sub.TLabel").pack(anchor="w", pady=(16, 0))
 
+    EASY_FILTERS = ["Best picks", "Women", "Men", "English (US)", "English (UK)", "Other languages",
+                    "Premium & cloned", "All"]
+    AUTO_VOICE = "Auto (a voice that goes well with the first)"
+
+    def _build_easy_voices(self, f, big):
+        """Voice row on the Easy tab: which voices to list, reading style, speed, and the 2nd/3rd host's voice."""
+        ov = ttk.Frame(f)
+        ov.pack(fill="x", pady=(6, 0))
+        ttk.Label(ov, text="Voices", font=big, width=7).pack(side="left")
+        ttk.Label(ov, text="List").pack(side="left", padx=(4, 4))
+        fb = ttk.Combobox(ov, textvariable=self.easy_vfilter, values=self.EASY_FILTERS, state="readonly", width=16)
+        fb.pack(side="left")
+
+        def filter_changed(e=None):
+            names = self._easy_voice_names()
+            self.easy_voice_box.configure(values=names)
+            for box in self.easy_host_boxes:
+                box.configure(values=[self.AUTO_VOICE] + [n for n in names if n != self.SIGNATURE])
+            self.easy_kind.set(f"{len(names)} voice(s) in the Voice list — pick one, then ▶ to hear it" if names else
+                               "No voices of that kind yet — premium voices and your cloned voice are set up "
+                               "in the Voice tab")
+        fb.bind("<<ComboboxSelected>>", filter_changed)
+        self.style_names = {k: d["name"] for k, d in tts.STYLES.items()}
+        if not hasattr(self, "style_var"):
+            self.style_var = tk.StringVar(value=self.style_names.get(self.s.get("voice_style", "natural"), "Natural"))
+        ttk.Label(ov, text="Reading style").pack(side="left", padx=(18, 4))
+        ttk.Combobox(ov, textvariable=self.style_var, values=list(self.style_names.values()), state="readonly",
+                     width=16).pack(side="left")
+        if not hasattr(self, "speed_var"):
+            self.speed_var = tk.DoubleVar(value=float(self.s.get("tts_speed", 1.0)))
+        ttk.Label(ov, text="Speed").pack(side="left", padx=(18, 4))
+        ttk.Scale(ov, from_=0.75, to=1.5, variable=self.speed_var, length=130).pack(side="left")
+        spl = ttk.Label(ov, width=6)
+        spl.pack(side="left", padx=4)
+        self.speed_var.trace_add("write", lambda *a: spl.configure(text=f"{self.speed_var.get():.2f}×"))
+        spl.configure(text=f"{self.speed_var.get():.2f}×")
+
+        oh = ttk.Frame(f)
+        oh.pack(fill="x", pady=(4, 0))
+        ttk.Label(oh, text="", width=7).pack(side="left")
+        self.easy_host_vars, self.easy_host_boxes = [], []
+        for k, (txt, key) in enumerate([("2nd host", "easy_voice2"), ("3rd host", "easy_voice3")]):
+            ttk.Label(oh, text=txt).pack(side="left", padx=(4 if k == 0 else 18, 4))
+            v = tk.StringVar(value=self.s.get(key) or self.AUTO_VOICE)
+            box = ttk.Combobox(oh, textvariable=v, state="readonly", width=30, height=20,
+                               values=[self.AUTO_VOICE] + list(self.EASY_VOICES))
+            box.configure(postcommand=lambda b=box: b.configure(
+                values=[self.AUTO_VOICE] + [n for n in self._easy_voice_names() if n != self.SIGNATURE]))
+            box.pack(side="left")
+            ttk.Button(oh, text="▶", width=3, command=lambda v=v: self._speak(
+                "And I'm the other voice in your video.", self._easy_name_to_id(v.get())
+                or self._easy_partner(self._easy_voice_id()))).pack(side="left", padx=(4, 0))
+            self.easy_host_vars.append(v)
+            self.easy_host_boxes.append(box)
+        ttk.Label(oh, text="  (used with two or three hosts)", foreground=theme.MUTED).pack(side="left")
+
+        def fmt_changed(*a):
+            n = 3 if self.easy_fmt.get().startswith("Three") else 2 if self.easy_fmt.get().startswith("Two") else 1
+            for k, box in enumerate(self.easy_host_boxes):
+                box.configure(state="readonly" if n >= k + 2 else "disabled")
+        self.easy_fmt.trace_add("write", fmt_changed)
+        fmt_changed()
+
+    def _easy_name_to_id(self, name):
+        """Voice id for a name in the Easy lists ('' for Auto)."""
+        if not name or name == self.AUTO_VOICE:
+            return ""
+        if name == self.SIGNATURE and self.s.get("voice_blend"):
+            return "kokoro:" + self.s["voice_blend"]
+        return self.EASY_VOICES.get(name) or self.voice_map.get(name, "")
+
+    def _easy_partner(self, v1):
+        base = tts.parse_blend(v1.split(":", 1)[1])[0] if v1.startswith("kokoro:") else ""
+        return self.EASY_PARTNER.get(v1) or ("kokoro:am_michael" if base[1:2] == "f" else "kokoro:af_heart")
+
     def _music_choices(self):
         ch = {"No music": ""}
         ch.update({label: "builtin:" + k for k, label in sfx.MUSIC_TRACKS.items()})
@@ -491,11 +571,13 @@ class App(tk.Tk):
         lab("Tone", 0, 2)
         ttk.Combobox(g, textvariable=self.tone_var, values=TONES, width=30).grid(row=0, column=3, sticky="w")
         self.style_names = {k: d["name"] for k, d in tts.STYLES.items()}
-        self.style_var = tk.StringVar(value=self.style_names.get(self.s.get("voice_style", "natural"), "Natural"))
+        if not hasattr(self, "style_var"):
+            self.style_var = tk.StringVar(value=self.style_names.get(self.s.get("voice_style", "natural"), "Natural"))
         lab("Reading style", 1, 0)
         ttk.Combobox(g, textvariable=self.style_var, values=list(self.style_names.values()), state="readonly",
                      width=22).grid(row=1, column=1, sticky="w")
-        self.speed_var = tk.DoubleVar(value=float(self.s.get("tts_speed", 1.0)))
+        if not hasattr(self, "speed_var"):
+            self.speed_var = tk.DoubleVar(value=float(self.s.get("tts_speed", 1.0)))
         lab("Speaking speed", 1, 2)
         spf = ttk.Frame(g)
         spf.grid(row=1, column=3, sticky="w")
@@ -580,13 +662,19 @@ class App(tk.Tk):
         """Snapshot of the Easy tab's choices (also used by Batch)."""
         lang = self.lang_var.get()
         v1 = self._easy_voice_id()
-        base = tts.parse_blend(v1.split(":", 1)[1])[0] if v1.startswith("kokoro:") else ""
-        v2 = self.EASY_PARTNER.get(v1) or ("kokoro:am_michael" if base[1:2] == "f" else "kokoro:af_heart")
+        picks = [self._easy_name_to_id(v.get()) for v in getattr(self, "easy_host_vars", [])] + ["", ""]
+        v2 = picks[0] or self._easy_partner(v1)
         if lang != "English":
-            v1, v2 = tts.LANGUAGE_VOICES.get(lang, (v1, v2))
+            l1, l2 = tts.LANGUAGE_VOICES.get(lang, (v1, v2))
+            if tts.voice_lang(v1, self.s) == "en":   # an English voice can't read another language well
+                v1 = l1
+            if not picks[0] or tts.voice_lang(v2, self.s) == "en":
+                v2 = l2
         fmt = "trio" if self.easy_fmt.get().startswith("Three") else "duo" if self.easy_fmt.get().startswith("Two") \
             else "narrator"
-        v3 = next(v for v in ("kokoro:bf_emma", "kokoro:bm_george", "kokoro:af_nicole") if v not in (v1, v2))
+        v3 = picks[1] or next(v for v in ("kokoro:bf_emma", "kokoro:bm_george", "kokoro:af_nicole") if v not in (v1, v2))
+        if lang != "English" and tts.voice_lang(v3, self.s) == "en":
+            v3 = tts.LANGUAGE_VOICES.get(lang, (v1, v2))[0]
         return {"minutes": int(self.easy_len.get().split()[0]), "duo": fmt != "narrator", "fmt": fmt,
                 "voice": v1, "voice2": v2, "voice3": v3, "language": lang, "factcheck": self.fc_on.get(),
                 "thumb": self.easy_thumb.get(), "shorts": self.extras_on.get(), "upload": self.auto_up.get(),
@@ -1921,12 +2009,15 @@ class App(tk.Tk):
     SIGNATURE = "★ My signature voice"
 
     def _easy_voice_names(self):
-        return ([self.SIGNATURE] if self.s.get("voice_blend") else []) + list(self.EASY_VOICES)
+        sig = [self.SIGNATURE] if self.s.get("voice_blend") else []
+        flt = self.easy_vfilter.get() if hasattr(self, "easy_vfilter") else "Best picks"
+        if flt == "Best picks" or not self.voice_map:
+            return sig + list(self.EASY_VOICES)
+        names = [label for label, vid in self.voice_map.items() if vid != "silent" and self._voice_keep(flt, vid, label)]
+        return sig + names
 
     def _easy_voice_id(self):
-        if self.easy_voice.get() == self.SIGNATURE and self.s.get("voice_blend"):
-            return "kokoro:" + self.s["voice_blend"]
-        return self.EASY_VOICES.get(self.easy_voice.get(), "kokoro:af_heart")
+        return self._easy_name_to_id(self.easy_voice.get()) or self.s.get("easy_voice_id") or "kokoro:af_heart"
 
     def _blend_voice(self):
         a = self._kokoro_names.get(self.blend_a.get(), "af_heart")
@@ -1960,23 +2051,29 @@ class App(tk.Tk):
         flt = self.voice_filter.get() if hasattr(self, "voice_filter") else "All"
 
         def keep(vid, label):
-            if flt == "All" or vid == "silent":
-                return True
-            if flt == "English (US)":
-                return "English (US)" in label
-            if flt == "English (UK)":
-                return "English (UK)" in label
-            low = label.lower()
-            if flt == "Women":
-                return "female" in low
-            if flt == "Men":
-                return "· male" in low or " male ·" in low
-            if flt == "Other languages":
-                return vid.split(":")[0] in ("kokoro", "piper") and "English" not in label
-            if flt == "Premium & cloned":
-                return vid.split(":")[0] in tuple(tts.CLOUD) + ("clone",)
-            return True
+            return self._voice_keep(flt, vid, label)
         labels = [label for vid, label in choices if keep(vid, label)]
+        self._finish_voice_list(choices, labels, flt)
+
+    def _voice_keep(self, flt, vid, label):
+        if flt == "All" or vid == "silent":
+            return True
+        if flt == "English (US)":
+            return "English (US)" in label
+        if flt == "English (UK)":
+            return "English (UK)" in label
+        low = label.lower()
+        if flt == "Women":
+            return "female" in low
+        if flt == "Men":
+            return "· male" in low or " male ·" in low
+        if flt == "Other languages":
+            return vid.split(":")[0] in ("kokoro", "piper") and "English" not in label
+        if flt == "Premium & cloned":
+            return vid.split(":")[0] in tuple(tts.CLOUD) + ("clone",)
+        return True
+
+    def _finish_voice_list(self, choices, labels, flt):
         if hasattr(self, "voice_count"):
             self.voice_count.set(f"{len(labels) - 1} voices" + ("" if flt == "All" else f" of {len(choices) - 1}"))
         for k, key, dflt in [(0, "voice", "kokoro:af_heart"), (1, "voice2", "kokoro:am_michael"),
@@ -2974,6 +3071,10 @@ class App(tk.Tk):
                     s["cloud"].setdefault(pid, {})[k] = var.get().strip()
         if hasattr(self, "easy_voice"):
             s["easy_voice"] = self.easy_voice.get()
+            s["easy_voice_id"] = self._easy_voice_id()
+            s["easy_voice_filter"] = self.easy_vfilter.get()
+            for v, key in zip(getattr(self, "easy_host_vars", []), ("easy_voice2", "easy_voice3")):
+                s[key] = v.get()
         if hasattr(self, "vn_on"):
             s.update(verify_numbers=self.vn_on.get(), animate_charts=self.ac_on.get(), check_slides=self.cs_on.get(),
                      open_question=self.oq_on.get(), no_filler=self.nf_on.get())
