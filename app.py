@@ -20,6 +20,7 @@ from PIL import Image, ImageTk
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP_DIR)
 
+from stickvid import theme  # noqa: E402
 from stickvid import analytics, selftest, script_gen, services, sfx, sources, tts, updater, youtube  # noqa: E402
 from stickvid.pipeline import DEFAULTS, render_project, slugify, Cancelled, fmt_ts, style_from  # noqa: E402
 from stickvid.slide import render_slide, THEMES, DEFAULT_LOOKS  # noqa: E402
@@ -79,10 +80,14 @@ def open_path(path):
 
 class App(tk.Tk):
     def __init__(self):
+        theme.enable_dpi_awareness()
         super().__init__()
         self.title("Stick Explainer")
-        self.geometry("1280x820")
-        self.minsize(1050, 700)
+        k = theme.ui_scale(self)
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(int(1280 * k), sw - 40), min(int(840 * k), sh - 80)
+        self.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
+        self.minsize(min(int(1050 * k), sw - 40), min(int(680 * k), sh - 80))
         self.s = load_settings()
         self.project = None
         self.project_dir = None
@@ -93,13 +98,7 @@ class App(tk.Tk):
         self._preview_img = None
         self.voice_map = {}  # label -> id
 
-        style = ttk.Style(self)
-        try:
-            style.theme_use("vista" if sys.platform == "win32" else "clam")
-        except tk.TclError:
-            pass
-        style.configure("Big.TButton", font=("Segoe UI", 11, "bold"), padding=8)
-        style.configure("H.TLabel", font=("Segoe UI", 11, "bold"))
+        theme.apply(self)
 
         self.ollama_svc = services.OllamaService(self.s.get("ollama_url", "http://localhost:11434"))
         self.comfy_svc = services.ComfyService(self.s.get("comfy_url", "http://127.0.0.1:8188"),
@@ -110,7 +109,7 @@ class App(tk.Tk):
         self._build_toolbar()
         self._build_services_bar()
         self.nb = ttk.Notebook(self)
-        self.nb.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+        self.nb.pack(fill="both", expand=True, padx=14, pady=(4, 0))
         self._build_script_tab()
         self._build_easy_tab()
         self.nb.insert(0, self.tab_easy)
@@ -122,11 +121,11 @@ class App(tk.Tk):
         self._build_batch_tab()
         self._build_channel_tab()
         self.status = tk.StringVar(value="Ready")
-        bar = ttk.Frame(self)
-        bar.pack(fill="x", padx=8, pady=(0, 6))
+        bar = ttk.Frame(self, style="Strip.TFrame", padding=(14, 6))
+        bar.pack(fill="x", side="bottom", before=self.nb)
         self.pbar = ttk.Progressbar(bar, length=260, mode="determinate", maximum=1000)
-        self.pbar.pack(side="right")
-        ttk.Label(bar, textvariable=self.status).pack(side="left")
+        self.pbar.pack(side="right", pady=2)
+        ttk.Label(bar, textvariable=self.status, style="StripMuted.TLabel").pack(side="left")
 
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(100, self._poll)
@@ -143,6 +142,10 @@ class App(tk.Tk):
             self.after(2500, self._offer_selftest)
 
     # ------------------------------------------------------------ helpers
+    def _scaled(self, w, h):
+        k = theme.ui_scale(self)
+        return f"{min(int(w * k), self.winfo_screenwidth() - 40)}x{min(int(h * k), self.winfo_screenheight() - 80)}"
+
     def save_settings(self):
         self._collect_settings()
         try:
@@ -207,37 +210,42 @@ class App(tk.Tk):
 
         def show(r):
             o, c, loaded = r
-            self.ollama_dot.configure(text="● running" + (f" ({loaded[0]})" if loaded else "") if o
-                                      else "○ stopped", foreground="#1a8a3a" if o else "#999")
+            self._ollama_up, self._comfy_up = o, c
+            self.ollama_dot.configure(text="● running" + (f" · {loaded[0]}" if loaded else "") if o
+                                      else "○ stopped", foreground=theme.OK if o else theme.OFF)
             self.comfy_dot.configure(text="● running" if c else "○ stopped",
-                                     foreground="#1a8a3a" if c else "#999")
+                                     foreground=theme.OK if c else theme.OFF)
+            self.ollama_btn.configure(text="■ Stop" if o else "▶ Start")
+            self.comfy_btn.configure(text="■ Stop" if c else "▶ Start")
             self.after(4000, self._status_loop)
         self.run_side(check, show)
 
     def _build_services_bar(self):
-        sb = ttk.Frame(self)
-        sb.pack(fill="x", padx=8, pady=(0, 6))
-        ttk.Label(sb, text="Ollama (AI writer)").pack(side="left")
-        self.ollama_dot = ttk.Label(sb, text="…", width=24)
-        self.ollama_dot.pack(side="left", padx=4)
-        ttk.Button(sb, text="▶ Start", command=lambda: self.run_side(
-            lambda: self.ollama_svc.start(self.log))).pack(side="left")
-        ttk.Button(sb, text="■ Stop", command=lambda: self.run_side(
-            lambda: self.ollama_svc.stop(self.log))).pack(side="left", padx=2)
-        ttk.Button(sb, text="Free GPU", command=lambda: self.run_side(
-            lambda: self.ollama_svc.free_vram(self.log))).pack(side="left")
-        ttk.Separator(sb, orient="vertical").pack(side="left", fill="y", padx=14)
-        ttk.Label(sb, text="ComfyUI").pack(side="left")
-        self.comfy_dot = ttk.Label(sb, text="…", width=12)
-        self.comfy_dot.pack(side="left", padx=4)
-        ttk.Button(sb, text="▶ Start", command=self.start_comfy).pack(side="left")
-        ttk.Button(sb, text="■ Stop", command=lambda: self.run_side(
-            lambda: self.comfy_svc.stop(self.log))).pack(side="left", padx=2)
-        ttk.Button(sb, text="Free GPU", command=lambda: self.run_side(
-            lambda: self.comfy_svc.free_vram(self.log))).pack(side="left")
-        ttk.Separator(sb, orient="vertical").pack(side="left", fill="y", padx=14)
-        ttk.Button(sb, text="🔇 Stop sound", command=stop_sound).pack(side="left")
-        ttk.Button(sb, text="⏹ Stop current job", command=self.stop).pack(side="right")
+        sb = ttk.Frame(self, style="Strip.TFrame", padding=(14, 6))
+        sb.pack(fill="x")
+        ttk.Separator(self).pack(fill="x")
+        self._ollama_up = self._comfy_up = False
+
+        def svc(label, dot_w, toggle, free):
+            ttk.Label(sb, text=label, style="StripH.TLabel").pack(side="left")
+            dot = ttk.Label(sb, text="…", width=dot_w, style="Strip.TLabel")
+            dot.pack(side="left", padx=(6, 4))
+            btn = ttk.Button(sb, text="▶ Start", style="Small.TButton", width=8, command=toggle)
+            btn.pack(side="left")
+            ttk.Button(sb, text="Free GPU", style="Small.TButton", command=free).pack(side="left", padx=(4, 0))
+            ttk.Separator(sb, orient="vertical", style="Strip.TSeparator").pack(side="left", fill="y", padx=16)
+            return dot, btn
+
+        self.ollama_dot, self.ollama_btn = svc(
+            "Ollama  (AI writer)", 22,
+            lambda: self.run_side(lambda: (self.ollama_svc.stop if self._ollama_up else self.ollama_svc.start)(self.log)),
+            lambda: self.run_side(lambda: self.ollama_svc.free_vram(self.log)))
+        self.comfy_dot, self.comfy_btn = svc(
+            "ComfyUI", 11,
+            lambda: self.run_side(lambda: self.comfy_svc.stop(self.log)) if self._comfy_up else self.start_comfy(),
+            lambda: self.run_side(lambda: self.comfy_svc.free_vram(self.log)))
+        ttk.Button(sb, text="🔇 Stop sound", style="Small.TButton", command=stop_sound).pack(side="left")
+        ttk.Button(sb, text="⏹ Stop current job", style="Danger.TButton", command=self.stop).pack(side="right")
 
     def start_comfy(self):
         if hasattr(self, "comfy_dir"):
@@ -292,18 +300,19 @@ class App(tk.Tk):
         self.destroy()
 
     def _build_toolbar(self):
-        tb = ttk.Frame(self)
-        tb.pack(fill="x", padx=8, pady=6)
-        ttk.Button(tb, text="New", command=self.new_project).pack(side="left")
-        ttk.Button(tb, text="Open…", command=self.open_project).pack(side="left", padx=4)
-        ttk.Button(tb, text="Save", command=self.save_project).pack(side="left")
-        ttk.Button(tb, text="Load sample", command=self.load_sample).pack(side="left", padx=4)
+        tb = ttk.Frame(self, style="Header.TFrame", padding=(14, 8))
+        tb.pack(fill="x")
+        ttk.Label(tb, text="🎬  Stick Explainer", style="Brand.TLabel").pack(side="left", padx=(0, 18))
+        for txt, cmd in (("New", self.new_project), ("Open…", self.open_project), ("Save", self.save_project),
+                         ("Load sample", self.load_sample)):
+            ttk.Button(tb, text=txt, style="Header.TButton", command=cmd).pack(side="left", padx=1)
         self.title_var = tk.StringVar(value="(no project)")
-        ttk.Label(tb, textvariable=self.title_var, style="H.TLabel").pack(side="left", padx=16)
-        ttk.Button(tb, text="⟳ Update", command=self.check_updates).pack(side="right")
-        ttk.Button(tb, text="🩺 Check my setup", command=self.open_selftest).pack(side="right", padx=6)
+        ttk.Label(tb, textvariable=self.title_var, style="HeaderMuted.TLabel").pack(side="left", padx=18)
+        ttk.Button(tb, text="⟳ Update", style="Header.TButton", command=self.check_updates).pack(side="right")
+        ttk.Button(tb, text="🩺 Check my setup", style="Header.TButton", command=self.open_selftest).pack(
+            side="right", padx=4)
         ver = updater.local_version().get("commit", "")[:7]
-        ttk.Label(tb, text=f"v {ver or 'dev'}", foreground="#888").pack(side="right", padx=8)
+        ttk.Label(tb, text=f"v {ver or 'dev'}", style="HeaderMuted.TLabel").pack(side="right", padx=10)
 
     # ------------------------------------------------------------ tab 0: easy
     EASY_VOICES = {
@@ -316,14 +325,14 @@ class App(tk.Tk):
                     "kokoro:af_bella": "kokoro:am_fenrir", "kokoro:am_fenrir": "kokoro:af_bella"}
 
     def _build_easy_tab(self):
-        f = ttk.Frame(self.nb, padding=20)
+        f = ttk.Frame(self.nb, padding=(28, 22))
         self.nb.add(f, text="★  Easy")
         self.tab_easy = f
-        ttk.Label(f, text="What should the video be about?", font=("Segoe UI", 16, "bold")).pack(anchor="w")
+        ttk.Label(f, text="What should the video be about?", style="Title.TLabel").pack(anchor="w")
         ttk.Label(f, text="Type a topic  ·  or paste a Wikipedia link  ·  or paste a whole article. "
-                          "The app figures out which one it is.", foreground="#555",
-                  font=("Segoe UI", 10)).pack(anchor="w", pady=(2, 8))
-        self.easy_text = tk.Text(f, height=7, wrap="word", font=("Segoe UI", 12), undo=True)
+                          "The app figures out which one it is.",
+                  style="Sub.TLabel").pack(anchor="w", pady=(2, 10))
+        self.easy_text = tk.Text(f, height=7, wrap="word", font=(theme.FAMILY, 12), undo=True, padx=12, pady=10)
         self.easy_text.pack(fill="x")
         ir = ttk.Frame(f)
         ir.pack(fill="x", pady=6)
@@ -331,13 +340,13 @@ class App(tk.Tk):
         ttk.Button(ir, text="Clear", command=lambda: self.easy_text.delete("1.0", "end")).pack(side="left",
                                                                                               padx=6)
         self.easy_kind = tk.StringVar(value="")
-        ttk.Label(ir, textvariable=self.easy_kind, foreground="#2a7").pack(side="left", padx=12)
+        ttk.Label(ir, textvariable=self.easy_kind, foreground=theme.OK).pack(side="left", padx=12)
         self.easy_text.bind("<KeyRelease>", lambda e: self._easy_detect())
         self.easy_text.bind("<<Paste>>", lambda e: self.after(50, self._easy_detect))
 
         o = ttk.Frame(f)
         o.pack(fill="x", pady=12)
-        big = ("Segoe UI", 11)
+        big = (theme.FAMILY, 11)
         ttk.Label(o, text="How long?", font=big).grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.easy_len = tk.StringVar(value=f"{self.s.get('minutes', 10)} minutes")
         ttk.Combobox(o, textvariable=self.easy_len, state="readonly", width=14, font=big,
@@ -375,18 +384,16 @@ class App(tk.Tk):
 
         b = ttk.Frame(f)
         b.pack(fill="x", pady=10)
-        style = ttk.Style(self)
-        style.configure("Huge.TButton", font=("Segoe UI", 15, "bold"), padding=14)
         ttk.Button(b, text="🎬  Make my video", style="Huge.TButton", command=self.easy_make).pack(side="left")
-        ttk.Button(b, text="Stop", command=self.stop).pack(side="left", padx=10)
+        ttk.Button(b, text="Stop", style="Danger.TButton", command=self.stop).pack(side="left", padx=12)
         self.easy_open = ttk.Button(b, text="📂  Open my video", command=self.open_output)
         self.easy_step = tk.StringVar(value="")
-        ttk.Label(f, textvariable=self.easy_step, font=("Segoe UI", 12)).pack(anchor="w", pady=(4, 4))
+        ttk.Label(f, textvariable=self.easy_step, font=(theme.FAMILY, 12)).pack(anchor="w", pady=(4, 4))
         self.easy_bar = ttk.Progressbar(f, mode="determinate", maximum=1000)
         self.easy_bar.pack(fill="x")
         ttk.Label(f, text="That's it. The other tabs are optional, for editing slides, more voices and looks.\n"
                           "The first video takes longer: the AI writer and the voice download once.",
-                  foreground="#777").pack(anchor="w", pady=(14, 0))
+                  style="Sub.TLabel").pack(anchor="w", pady=(16, 0))
 
     def _easy_kind(self, text):
         if sources.is_url(text):
@@ -509,15 +516,15 @@ class App(tk.Tk):
     def _outline_dialog(self, outline, box, ev):
         win = tk.Toplevel(self)
         win.title("Check the outline")
-        win.geometry("860x560")
+        win.geometry(self._scaled(860, 560))
         win.transient(self)
         ttk.Label(win, text="Title", style="H.TLabel").pack(anchor="w", padx=12, pady=(12, 2))
         tvar = tk.StringVar(value=outline.get("title", ""))
         ttk.Entry(win, textvariable=tvar, width=90).pack(anchor="w", padx=12)
         ttk.Label(win, text="Sections — one per line:  Title — what it covers.   Reorder, delete or add lines; "
-                            "the length you chose is shared between them.", foreground="#555").pack(
+                            "the length you chose is shared between them.", foreground=theme.MUTED).pack(
             anchor="w", padx=12, pady=(12, 4))
-        txt = tk.Text(win, wrap="word", font=("Segoe UI", 11), undo=True)
+        txt = tk.Text(win, wrap="word", font=(theme.FAMILY, 11), undo=True)
         txt.pack(fill="both", expand=True, padx=12)
         txt.insert("1.0", script_gen.outline_to_text(outline))
         bf = ttk.Frame(win)
@@ -615,10 +622,10 @@ class App(tk.Tk):
         ttk.Entry(ir, textvariable=self.niche_var, width=34).pack(side="left", padx=6)
         ttk.Button(ir, text="💡 Suggest topics (Ollama)", command=self.suggest_topics).pack(side="left", padx=4)
         ttk.Button(ir, text="📈 Wikipedia most-read today", command=self.wiki_trending).pack(side="left", padx=4)
-        ttk.Label(ir, text="Double-click an idea to use it", foreground="#666").pack(side="right")
+        ttk.Label(ir, text="Double-click an idea to use it", foreground=theme.MUTED).pack(side="right")
         lf = ttk.Frame(ideas)
         lf.pack(fill="both", expand=True, pady=(6, 0))
-        self.idea_list = tk.Listbox(lf, height=9, activestyle="none", font=("Segoe UI", 9))
+        self.idea_list = tk.Listbox(lf, height=9, activestyle="none", font=(theme.FAMILY, 9))
         isb = ttk.Scrollbar(lf, orient="vertical", command=self.idea_list.yview)
         self.idea_list.configure(yscrollcommand=isb.set)
         self.idea_list.pack(side="left", fill="both", expand=True)
@@ -635,7 +642,7 @@ class App(tk.Tk):
         ttk.Entry(lr, textvariable=self.link_var, width=90).pack(side="left", padx=8, fill="x", expand=True)
         ttk.Button(lr, text="Load", command=self.load_link).pack(side="left")
         ttk.Label(self.link_frame, text="Wikipedia links (any language) load cleanly through Wikipedia's API. "
-                                        "Other pages are read as plain text.", foreground="#666").pack(anchor="w",
+                                        "Other pages are read as plain text.", foreground=theme.MUTED).pack(anchor="w",
                                                                                                        pady=4)
         self.link_info = tk.StringVar(value="")
         ttk.Label(self.link_frame, textvariable=self.link_info, style="H.TLabel").pack(anchor="w", pady=4)
@@ -655,8 +662,8 @@ class App(tk.Tk):
         self.own_llm_cb = ttk.Checkbutton(pr, text="Let Ollama design the stick figure scenes",
                                           variable=self.own_llm)
         self.paste_hint = tk.StringVar()
-        ttk.Label(self.paste_frame, textvariable=self.paste_hint, foreground="#666").pack(anchor="w", pady=4)
-        self.own_text = tk.Text(self.paste_frame, height=12, wrap="word", font=("Segoe UI", 10), undo=True)
+        ttk.Label(self.paste_frame, textvariable=self.paste_hint, foreground=theme.MUTED).pack(anchor="w", pady=4)
+        self.own_text = tk.Text(self.paste_frame, height=12, wrap="word", font=(theme.FAMILY, 10), undo=True)
         self.own_text.pack(fill="both", expand=True)
 
         # -- shared options
@@ -699,7 +706,7 @@ class App(tk.Tk):
         self.review_on = tk.BooleanVar(value=self.s.get("review_outline", False))
         ttk.Checkbutton(o, text="Let me check the outline before the script is written",
                         variable=self.review_on).grid(row=4, column=1, columnspan=3, sticky="w", padx=6)
-        ttk.Label(o, text="Each host gets their own voice in the Voice tab.", foreground="#666").grid(
+        ttk.Label(o, text="Each host gets their own voice in the Voice tab.", foreground=theme.MUTED).grid(
             row=4, column=4, columnspan=2, sticky="w", padx=6)
 
         mf = ttk.Frame(f)
@@ -917,7 +924,7 @@ class App(tk.Tk):
         self.tab_slides = f
         left = ttk.Frame(f)
         left.pack(side="left", fill="y")
-        self.slide_list = tk.Listbox(left, width=46, activestyle="none", font=("Segoe UI", 9),
+        self.slide_list = tk.Listbox(left, width=46, activestyle="none", font=(theme.FAMILY, 9),
                                      exportselection=False)
         sb = ttk.Scrollbar(left, orient="vertical", command=self.slide_list.yview)
         self.slide_list.configure(yscrollcommand=sb.set)
@@ -948,7 +955,7 @@ class App(tk.Tk):
         info = ttk.Frame(right)
         info.pack(fill="x", pady=4)
         self.slide_info = tk.StringVar()
-        ttk.Label(info, textvariable=self.slide_info, foreground="#555").pack(side="left")
+        ttk.Label(info, textvariable=self.slide_info, foreground=theme.MUTED).pack(side="left")
         ttk.Button(info, text="▶ Hear this slide", command=self.hear_slide).pack(side="right")
         ttk.Button(info, text="Preview", command=self.preview_slide).pack(side="right", padx=4)
         ttk.Button(info, text="Apply changes", command=self.apply_slide).pack(side="right")
@@ -972,15 +979,15 @@ class App(tk.Tk):
         self.clip_slide = tk.BooleanVar()
         ttk.Checkbutton(r0, text="ComfyUI video clip", variable=self.clip_slide).pack(side="left", padx=6)
         ttk.Label(ed, text="Narration").pack(anchor="w", pady=(6, 0))
-        self.narr = tk.Text(ed, height=4, wrap="word", font=("Segoe UI", 10))
+        self.narr = tk.Text(ed, height=4, wrap="word", font=(theme.FAMILY, 10))
         self.narr.pack(fill="x")
         sc = ttk.Frame(ed)
         sc.pack(fill="both", expand=True, pady=(6, 0))
         ttk.Label(sc, text="Scene (figures and props, JSON)").pack(anchor="w")
-        self.scene = tk.Text(sc, height=8, wrap="none", font=("Consolas", 9))
+        self.scene = tk.Text(sc, height=8, wrap="none", font=(theme.MONO, 9))
         self.scene.pack(side="left", fill="both", expand=True)
-        ttk.Label(sc, text=SCENE_HELP, foreground="#666", wraplength=330, justify="left",
-                  font=("Segoe UI", 8)).pack(side="left", padx=8, anchor="n")
+        ttk.Label(sc, text=SCENE_HELP, foreground=theme.MUTED, wraplength=330, justify="left",
+                  font=(theme.FAMILY, 8)).pack(side="left", padx=8, anchor="n")
 
     def refresh_list(self):
         self.slide_list.delete(0, "end")
@@ -1158,7 +1165,7 @@ class App(tk.Tk):
             self.voice_boxes.append(box)
         self.voice_label = self.voice_labels[0]
         ttk.Label(v, text="Hosts 2 and 3 only speak in two- and three-host videos (or in your own "
-                          "'Name: line' scripts, in order of who speaks first).", foreground="#666").grid(
+                          "'Name: line' scripts, in order of who speaks first).", foreground=theme.MUTED).grid(
             row=3, column=1, sticky="w", padx=6)
         ttk.Label(v, text="Style").grid(row=4, column=0, sticky="w")
         self.style_var = tk.StringVar()
@@ -1191,7 +1198,7 @@ class App(tk.Tk):
         self.clone_var = tk.StringVar(value=self.s.get("clone_sample", ""))
         ttk.Entry(c, textvariable=self.clone_var, width=70).pack(side="left")
         ttk.Button(c, text="Choose sample…", command=self.pick_clone).pack(side="left", padx=4)
-        ttk.Label(c, text="10-20 s of clean speech, no music", foreground="#666").pack(side="left", padx=8)
+        ttk.Label(c, text="10-20 s of clean speech, no music", foreground=theme.MUTED).pack(side="left", padx=8)
 
         p = ttk.LabelFrame(f, text="Premium cloud voices (your own API keys; keys stay in settings.json on "
                                    "this PC; you pay the provider)", padding=10)
@@ -1221,7 +1228,7 @@ class App(tk.Tk):
         pr = ttk.LabelFrame(f, text="Pronunciation fixes — one per line:  word = how to say it   "
                                     "(e.g.  GIF = jif,  Nguyen = win,  SQL = sequel)", padding=8)
         pr.pack(fill="x", pady=(10, 0))
-        self.pron_box = tk.Text(pr, height=4, wrap="none", font=("Consolas", 10))
+        self.pron_box = tk.Text(pr, height=4, wrap="none", font=(theme.MONO, 10))
         self.pron_box.pack(side="left", fill="x", expand=True)
         self.pron_box.insert("1.0", "\n".join(f"{k} = {v}" for k, v in (self.s.get("pronunciations") or {}).items()))
         ttk.Button(pr, text="▶ Test", command=self.test_pron).pack(side="left", padx=6, anchor="n")
@@ -1307,7 +1314,7 @@ class App(tk.Tk):
         af.grid(row=2, column=1, sticky="w", padx=6)
         ttk.Entry(af, textvariable=self.accent_var, width=10).pack(side="left")
         ttk.Button(af, text="Pick…", command=self.pick_color).pack(side="left", padx=4)
-        ttk.Label(af, text="(blank = theme default)", foreground="#666").pack(side="left")
+        ttk.Label(af, text="(blank = theme default)", foreground=theme.MUTED).pack(side="left")
         ttk.Label(a, text="Hand-drawn wobble").grid(row=3, column=0, sticky="w")
         ttk.Scale(a, from_=0, to=2, variable=self.wobble_var, length=200).grid(row=3, column=1, sticky="w",
                                                                                  padx=6)
@@ -1446,7 +1453,7 @@ class App(tk.Tk):
         self.yt_status = tk.StringVar(value="Connected" if youtube.connected() else "Not connected")
         ttk.Button(y, text="Connect", command=self.yt_connect).pack(side="left", padx=(10, 2))
         ttk.Button(y, text="Disconnect", command=self.yt_disconnect).pack(side="left")
-        ttk.Label(y, textvariable=self.yt_status, foreground="#2a7").pack(side="left", padx=8)
+        ttk.Label(y, textvariable=self.yt_status, foreground=theme.OK).pack(side="left", padx=8)
         self.yt_privacy = tk.StringVar(value=self.s.get("yt_privacy", "private"))
         ttk.Combobox(y, textvariable=self.yt_privacy, values=youtube.PRIVACY + ["scheduled"], state="readonly",
                      width=10).pack(
@@ -1460,8 +1467,8 @@ class App(tk.Tk):
                                                                                                    padx=8)
         ttk.Button(b, text="Stop", command=self.stop).pack(side="left")
         ttk.Button(b, text="Open output folder", command=self.open_output).pack(side="right")
-        self.logbox = tk.Text(f, height=20, state="disabled", wrap="word", font=("Consolas", 9),
-                              background="#111", foreground="#ddd")
+        self.logbox = tk.Text(f, height=20, state="disabled", wrap="word", font=(theme.MONO, 9),
+                              background="#151827", foreground="#d6d9e6", insertbackground="#d6d9e6", highlightthickness=0)
         self.logbox.pack(fill="both", expand=True)
 
     def preview_music(self):
@@ -1545,8 +1552,8 @@ class App(tk.Tk):
         ttk.Label(f, text="Make many videos in a row (e.g. overnight)", style="H.TLabel").pack(anchor="w")
         ttk.Label(f, text="One topic or link per line. Each video uses the choices on the ★ Easy tab "
                           "(length, who talks, voice, language, Shorts, YouTube upload).",
-                  foreground="#555").pack(anchor="w", pady=(2, 6))
-        self.batch_in = tk.Text(f, height=6, wrap="word", font=("Segoe UI", 10))
+                  foreground=theme.MUTED).pack(anchor="w", pady=(2, 6))
+        self.batch_in = tk.Text(f, height=6, wrap="word", font=(theme.FAMILY, 10))
         self.batch_in.pack(fill="x")
         r = ttk.Frame(f)
         r.pack(fill="x", pady=6)
@@ -1558,7 +1565,7 @@ class App(tk.Tk):
         ttk.Button(r, text="Remove selected", command=self.batch_remove).pack(side="right")
         ttk.Button(r, text="Clear finished", command=self.batch_clear).pack(side="right", padx=6)
         ttk.Button(r, text="Retry failed", command=self.batch_retry).pack(side="right")
-        self.batch_list = tk.Listbox(f, font=("Segoe UI", 10), activestyle="none")
+        self.batch_list = tk.Listbox(f, font=(theme.FAMILY, 10), activestyle="none")
         self.batch_list.pack(fill="both", expand=True)
         self.batch_list.bind("<Double-Button-1>", lambda e: self.batch_open())
         self.batch_items = []
@@ -1706,7 +1713,7 @@ class App(tk.Tk):
             row = ttk.Frame(h)
             row.pack(fill="x", pady=2)
             ttk.Label(row, text=f"Host {k + 1}", width=7).pack(side="left")
-            name_lbl = ttk.Label(row, textvariable=self.host_vars[k], width=12, foreground="#555")
+            name_lbl = ttk.Label(row, textvariable=self.host_vars[k], width=12, foreground=theme.MUTED)
             name_lbl.pack(side="left")
             col = tk.StringVar(value=lk.get("color", "#1f6feb"))
             sw = tk.Label(row, text="   ", background=col.get(), relief="groove", width=3)
@@ -1770,7 +1777,7 @@ class App(tk.Tk):
         ttk.Checkbutton(ok, text="End screen (outro) for", variable=self.outro_on).pack(side="left")
         ttk.Spinbox(ok, from_=5, to=20, textvariable=self.outro_secs, width=4).pack(side="left", padx=4)
         ttk.Label(ok, text="seconds — add the video/subscribe elements over the dashed boxes in YouTube Studio",
-                  foreground="#666").pack(side="left")
+                  foreground=theme.MUTED).pack(side="left")
 
         # schedule
         sc = ttk.LabelFrame(left, text="Upload schedule (choose “scheduled” when uploading)", padding=8)
@@ -1785,7 +1792,7 @@ class App(tk.Tk):
         ttk.Spinbox(sc, from_=1, to=14, textvariable=self.sched_every, width=4).pack(side="left", padx=4)
         ttk.Label(sc, text="day(s)").pack(side="left")
         self.slot_lbl = tk.StringVar()
-        ttk.Label(sc, textvariable=self.slot_lbl, foreground="#2a7").pack(side="left", padx=12)
+        ttk.Label(sc, textvariable=self.slot_lbl, foreground=theme.OK).pack(side="left", padx=12)
         ttk.Button(sc, text="Reset", command=self.reset_slots).pack(side="right")
         self.refresh_slot_label()
 
@@ -1796,14 +1803,14 @@ class App(tk.Tk):
         ar.pack(fill="x")
         ttk.Button(ar, text="📊 Check my uploaded videos", command=self.check_analytics).pack(side="left")
         ttk.Button(ar, text="✎ Write lessons with Ollama", command=self.write_lessons).pack(side="left", padx=6)
-        ttk.Label(a, text="Retention data appears a day or two after a video gets views.", foreground="#666").pack(
+        ttk.Label(a, text="Retention data appears a day or two after a video gets views.", foreground=theme.MUTED).pack(
             anchor="w", pady=(4, 2))
-        self.an_list = tk.Listbox(a, height=10, font=("Consolas", 9), activestyle="none")
+        self.an_list = tk.Listbox(a, height=10, font=(theme.MONO, 9), activestyle="none")
         self.an_list.pack(fill="both", expand=True)
         self.an_rows = []
         ttk.Label(a, text="Lessons (edit freely) — added to every new script when ticked:").pack(anchor="w",
                                                                                                 pady=(8, 2))
-        self.lessons_box = tk.Text(a, height=7, wrap="word", font=("Segoe UI", 10))
+        self.lessons_box = tk.Text(a, height=7, wrap="word", font=(theme.FAMILY, 10))
         self.lessons_box.pack(fill="x")
         self.lessons_box.insert("1.0", self.s.get("channel_lessons", ""))
         self.lessons_on = tk.BooleanVar(value=self.s.get("use_lessons", True))
@@ -1874,7 +1881,7 @@ class App(tk.Tk):
     def open_selftest(self, start=True):
         win = tk.Toplevel(self)
         win.title("Check my setup")
-        win.geometry("980x620")
+        win.geometry(self._scaled(980, 620))
         top = ttk.Frame(win, padding=10)
         top.pack(fill="x")
         ttk.Label(top, text="Checking everything Stick Explainer needs…", style="H.TLabel").pack(side="left")
