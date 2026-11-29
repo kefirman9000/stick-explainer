@@ -20,7 +20,7 @@ from PIL import Image, ImageTk
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, APP_DIR)
 
-from stickvid import script_gen, sources, tts, updater  # noqa: E402
+from stickvid import script_gen, services, sfx, sources, tts, updater, youtube  # noqa: E402
 from stickvid.pipeline import DEFAULTS, render_project, slugify, Cancelled, fmt_ts  # noqa: E402
 from stickvid.slide import render_slide, THEMES  # noqa: E402
 from stickvid.fonts import family_names  # noqa: E402
@@ -62,6 +62,12 @@ def play_wav(path):
         subprocess.Popen(["xdg-open", path])
 
 
+def stop_sound():
+    if sys.platform == "win32":
+        import winsound
+        winsound.PlaySound(None, winsound.SND_PURGE)
+
+
 def open_path(path):
     if sys.platform == "win32":
         os.startfile(path)  # noqa
@@ -95,7 +101,14 @@ class App(tk.Tk):
         style.configure("Big.TButton", font=("Segoe UI", 11, "bold"), padding=8)
         style.configure("H.TLabel", font=("Segoe UI", 11, "bold"))
 
+        self.ollama_svc = services.OllamaService(self.s.get("ollama_url", "http://localhost:11434"))
+        self.comfy_svc = services.ComfyService(self.s.get("comfy_url", "http://127.0.0.1:8188"),
+                                               self.s.get("comfy_dir", ""))
+        self.yt = None
+        self.last_result = None
+        self.batch_running = False
         self._build_toolbar()
+        self._build_services_bar()
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True, padx=8, pady=(0, 4))
         self._build_script_tab()
@@ -106,6 +119,7 @@ class App(tk.Tk):
         self._build_voice_tab()
         self._build_look_tab()
         self._build_render_tab()
+        self._build_batch_tab()
         self.status = tk.StringVar(value="Ready")
         bar = ttk.Frame(self)
         bar.pack(fill="x", padx=8, pady=(0, 6))
@@ -123,6 +137,7 @@ class App(tk.Tk):
         if self.s.get("check_updates_on_start"):
             self.after(1500, lambda: self.check_updates(quiet=True))
         self.after(400, self.refresh_models)
+        self._status_loop()
 
     # ------------------------------------------------------------ helpers
     def save_settings(self):
@@ -167,6 +182,71 @@ class App(tk.Tk):
                 self.q.put(("done", (None, None)))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def run_side(self, fn, done=None):
+        """Run something small in the background without blocking other jobs (start/stop buttons)."""
+        def work():
+            try:
+                res = fn()
+                if done:
+                    self.q.put(("call", lambda: done(res)))
+            except Exception as e:
+                self.q.put(("log", "ERROR: " + str(e)))
+                self.q.put(("error", str(e)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _status_loop(self):
+        def check():
+            o = self.ollama_svc.running()
+            c = self.comfy_svc.running()
+            loaded = self.ollama_svc.loaded_models() if o else []
+            return o, c, loaded
+
+        def show(r):
+            o, c, loaded = r
+            self.ollama_dot.configure(text="● running" + (f" ({loaded[0]})" if loaded else "") if o
+                                      else "○ stopped", foreground="#1a8a3a" if o else "#999")
+            self.comfy_dot.configure(text="● running" if c else "○ stopped",
+                                     foreground="#1a8a3a" if c else "#999")
+            self.after(4000, self._status_loop)
+        self.run_side(check, show)
+
+    def _build_services_bar(self):
+        sb = ttk.Frame(self)
+        sb.pack(fill="x", padx=8, pady=(0, 6))
+        ttk.Label(sb, text="Ollama (AI writer)").pack(side="left")
+        self.ollama_dot = ttk.Label(sb, text="…", width=24)
+        self.ollama_dot.pack(side="left", padx=4)
+        ttk.Button(sb, text="▶ Start", command=lambda: self.run_side(
+            lambda: self.ollama_svc.start(self.log))).pack(side="left")
+        ttk.Button(sb, text="■ Stop", command=lambda: self.run_side(
+            lambda: self.ollama_svc.stop(self.log))).pack(side="left", padx=2)
+        ttk.Button(sb, text="Free GPU", command=lambda: self.run_side(
+            lambda: self.ollama_svc.free_vram(self.log))).pack(side="left")
+        ttk.Separator(sb, orient="vertical").pack(side="left", fill="y", padx=14)
+        ttk.Label(sb, text="ComfyUI").pack(side="left")
+        self.comfy_dot = ttk.Label(sb, text="…", width=12)
+        self.comfy_dot.pack(side="left", padx=4)
+        ttk.Button(sb, text="▶ Start", command=self.start_comfy).pack(side="left")
+        ttk.Button(sb, text="■ Stop", command=lambda: self.run_side(
+            lambda: self.comfy_svc.stop(self.log))).pack(side="left", padx=2)
+        ttk.Button(sb, text="Free GPU", command=lambda: self.run_side(
+            lambda: self.comfy_svc.free_vram(self.log))).pack(side="left")
+        ttk.Separator(sb, orient="vertical").pack(side="left", fill="y", padx=14)
+        ttk.Button(sb, text="🔇 Stop sound", command=stop_sound).pack(side="left")
+        ttk.Button(sb, text="⏹ Stop current job", command=self.stop).pack(side="right")
+
+    def start_comfy(self):
+        if hasattr(self, "comfy_dir"):
+            self.comfy_svc.folder = self.comfy_dir.get().strip()
+        if not self.comfy_svc.folder:
+            d = filedialog.askdirectory(title="Where is ComfyUI? (the folder with run_nvidia_gpu.bat or main.py)")
+            if not d:
+                return
+            self.comfy_svc.folder = d
+            if hasattr(self, "comfy_dir"):
+                self.comfy_dir.set(d)
+        self.run_side(lambda: self.comfy_svc.start(self.log))
 
     def _poll(self):
         try:
@@ -271,6 +351,22 @@ class App(tk.Tk):
             "Hi! This is how I'll sound in your video.", self.EASY_VOICES.get(self.easy_voice.get()))).grid(
             row=0, column=6, padx=6)
 
+        o2 = ttk.Frame(f)
+        o2.pack(fill="x", pady=(0, 6))
+        ttk.Label(o2, text="Language", font=big).pack(side="left", padx=(0, 8))
+        lang_box = ttk.Combobox(o2, textvariable=self.lang_var, state="readonly", width=12, font=big,
+                                values=list(tts.LANGUAGE_VOICES))
+        lang_box.pack(side="left")
+        lang_box.bind("<<ComboboxSelected>>", lambda e: self._lang_changed())
+        ttk.Checkbutton(o2, text="Fact-check the script", variable=self.fc_on).pack(side="left", padx=(24, 0))
+        self.extras_on = tk.BooleanVar(value=self.s.get("make_shorts", True))
+        ttk.Checkbutton(o2, text="Also make a thumbnail and 3 Shorts", variable=self.extras_on).pack(
+            side="left", padx=(16, 0))
+        ttk.Label(o2, text="Upload to YouTube", font=big).pack(side="left", padx=(24, 8))
+        self.auto_up = tk.StringVar(value=self.s.get("auto_upload", "Don't upload"))
+        ttk.Combobox(o2, textvariable=self.auto_up, state="readonly", width=16, font=big,
+                     values=["Don't upload", "private", "unlisted", "public"]).pack(side="left")
+
         b = ttk.Frame(f)
         b.pack(fill="x", pady=10)
         style = ttk.Style(self)
@@ -320,23 +416,81 @@ class App(tk.Tk):
                 self.easy_kind.set(f"✓ Topic  —  {idea.get('hook', '')}")
         self.run_bg("Thinking of an idea", work, done)
 
+    def _lang_changed(self):
+        lang = self.lang_var.get()
+        if lang != "English":
+            v1, v2 = tts.LANGUAGE_VOICES.get(lang, tts.LANGUAGE_VOICES["English"])
+            self.s.update(voice=v1, voice2=v2)
+            self.rebuild_voice_list()
+            self.easy_kind.set(f"Voices switched to {lang} ones (see the Voice tab)")
+
+    def easy_options(self):
+        """Snapshot of the Easy tab's choices (also used by Batch)."""
+        lang = self.lang_var.get()
+        v1 = self.EASY_VOICES.get(self.easy_voice.get(), "kokoro:af_heart")
+        v2 = self.EASY_PARTNER.get(v1, "kokoro:am_michael")
+        if lang != "English":
+            v1, v2 = tts.LANGUAGE_VOICES.get(lang, (v1, v2))
+        return {"minutes": int(self.easy_len.get().split()[0]), "duo": self.easy_fmt.get().startswith("Two"),
+                "voice": v1, "voice2": v2, "language": lang, "factcheck": self.fc_on.get(),
+                "extras": self.extras_on.get(), "upload": self.auto_up.get()}
+
+    def make_video_job(self, text, opts, settings, step, prog, cancel):
+        """Everything from a box of text to a finished (and optionally uploaded) video. Runs in a thread."""
+        kind, _ = self._easy_kind(text)
+        settings = dict(settings, voice=opts["voice"], voice2=opts["voice2"], make_thumbnail=opts["extras"],
+                        make_shorts=opts["extras"])
+        hosts = ["Alex", "Sam"] if opts["duo"] else ["Narrator"]
+        step("Step 1 of 3 — getting the AI writer ready…")
+        llm = script_gen.Ollama(settings.get("ollama_url", "http://localhost:11434"))
+        model = llm.auto_model(settings.get("ollama_model", ""), log=self.log, cancel=cancel)
+        self.q.put(("call", lambda: self.model_var.set(model)))
+        src, topic = None, text
+        if kind == "link":
+            step("Step 1 of 3 — reading the page…")
+            src = sources.load_source(text)
+            topic = src["title"]
+        elif kind == "article":
+            src = sources.from_pasted(text)
+            topic = src["title"]
+        step(f"Step 2 of 3 — writing a {opts['minutes']}-minute script about “{topic[:60]}”…")
+        proj = script_gen.generate_project(llm, topic, opts["minutes"], settings.get("audience", "curious adults"),
+                                           settings.get("tone", TONES[0]), "", log=self.log,
+                                           progress=lambda p: prog(0.35 * p), cancel=cancel, source=src,
+                                           fmt="duo" if opts["duo"] else "narrator", speakers=hosts,
+                                           language=opts["language"], factcheck=opts["factcheck"])
+        folder = os.path.join(PROJECTS_DIR, slugify(proj["title"]))
+        self.q.put(("call", lambda: self.set_project(proj, folder)))
+        step("Step 3 of 3 — drawing, animating, recording the voice and making the video…")
+        res = render_project(proj, settings, folder, log=self.log,
+                             progress=lambda f, m=None: prog(0.35 + 0.6 * f, m), cancel=cancel)
+        res["folder"] = folder
+        res["project"] = proj
+        if opts["upload"] in youtube.PRIVACY:
+            step("Uploading to YouTube…")
+            yt = self._youtube(settings)
+            res["links"] = youtube.upload_result(yt, proj, res, opts["upload"], shorts=opts["extras"],
+                                                 log=self.log, progress=lambda f: prog(0.95 + 0.05 * f),
+                                                 cancel=cancel)
+        prog(1.0)
+        return res
+
+    def _youtube(self, settings):
+        if self.yt is None:
+            self.yt, _ = youtube.connect(settings.get("yt_client_secret", ""), log=self.log)
+        return self.yt
+
     def easy_make(self):
         text = self.easy_text.get("1.0", "end").strip()
         if not text:
             messagebox.showinfo("Stick Explainer", "Type a topic first (or press 🎲 Give me an idea).")
             return
-        kind, _ = self._easy_kind(text)
-        minutes = int(self.easy_len.get().split()[0])
-        duo = self.easy_fmt.get().startswith("Two")
-        v1 = self.EASY_VOICES.get(self.easy_voice.get(), "kokoro:af_heart")
-        self.s.update(voice=v1, voice2=self.EASY_PARTNER.get(v1, "kokoro:am_michael"))
+        opts = self.easy_options()
+        self.s.update(voice=opts["voice"], voice2=opts["voice2"])
         self.rebuild_voice_list()
         self._collect_settings()
         self.save_settings()
         settings = copy.deepcopy(self.s)
-        hosts = ["Alex", "Sam"] if duo else ["Narrator"]
-        url, pref = self.ollama_url.get().strip(), self.model_var.get().strip()
-        aud, tone = self.aud_var.get(), self.tone_var.get()
         cancel = self.cancel_flag.is_set
         self.easy_open.pack_forget()
 
@@ -347,42 +501,20 @@ class App(tk.Tk):
             self.progress(frac, msg)
             self.q.put(("call", lambda: self.easy_bar.configure(value=int(frac * 1000))))
 
-        def work():
-            step("Step 1 of 3 — getting the AI writer ready…")
-            llm = script_gen.Ollama(url)
-            model = llm.auto_model(pref, log=self.log, cancel=cancel)
-            self.q.put(("call", lambda: self.model_var.set(model)))
-            src, topic = None, text
-            if kind == "link":
-                step("Step 1 of 3 — reading the page…")
-                src = sources.load_source(text)
-                topic = src["title"]
-            elif kind == "article":
-                src = sources.from_pasted(text)
-                topic = src["title"]
-            step(f"Step 2 of 3 — writing a {minutes}-minute script about “{topic[:60]}”…")
-            proj = script_gen.generate_project(llm, topic, minutes, aud, tone, "", log=self.log,
-                                               progress=lambda p: prog(0.35 * p), cancel=cancel, source=src,
-                                               fmt="duo" if duo else "narrator", speakers=hosts)
-            folder = os.path.join(PROJECTS_DIR, slugify(proj["title"]))
-            self.q.put(("call", lambda: self.set_project(proj, folder)))
-            step("Step 3 of 3 — drawing slides, recording the voice and making the video…")
-            res = render_project(proj, settings, folder, log=self.log,
-                                 progress=lambda f, m=None: prog(0.35 + 0.65 * f, m), cancel=cancel)
-            res["folder"] = folder
-            return res
-
         def done(res):
             if not res:
                 self.easy_step.set("Stopped or something went wrong — see the message, then try again.")
                 return
             self.project_dir = res["folder"]
-            self.easy_step.set(f"✅ Done! Your {fmt_ts(res['duration'])} video is ready.")
+            self.last_result = res
+            extra = f"  Uploaded: {res['links'][0]}" if res.get("links") else ""
+            self.easy_step.set(f"✅ Done! Your {fmt_ts(res['duration'])} video is ready.{extra}")
             self.easy_open.pack(side="left", padx=10)
             open_path(res["video"])
         self.easy_step.set("Starting…")
         self.easy_bar.configure(value=0)
-        self.run_bg("Making your video", work, done)
+        self.run_bg("Making your video",
+                    lambda: self.make_video_job(text, opts, settings, step, prog, cancel), done)
 
     # ------------------------------------------------------------ tab 1: script
     def _build_script_tab(self):
@@ -490,8 +622,17 @@ class App(tk.Tk):
         ttk.Label(o, text="Extra instructions").grid(row=2, column=0, sticky="w")
         ttk.Entry(o, textvariable=self.extra_var, width=100).grid(row=2, column=1, columnspan=5, sticky="w",
                                                                   padx=6, pady=4)
+        ttk.Label(o, text="Language").grid(row=3, column=0, sticky="w")
+        self.lang_var = tk.StringVar(value=self.s.get("language", "English"))
+        ttk.Combobox(o, textvariable=self.lang_var, state="readonly", width=14,
+                     values=list(tts.LANGUAGE_VOICES)).grid(row=3, column=1, sticky="w", padx=6)
+        self.fc_on = tk.BooleanVar(value=self.s.get("factcheck", True))
+        ttk.Checkbutton(o, text="Fact-check pass (checks against the source when there is one)",
+                        variable=self.fc_on).grid(row=3, column=2, columnspan=3, sticky="w", padx=(16, 0))
+        ttk.Button(o, text="Translate this project into the language…", command=self.translate).grid(
+            row=3, column=5, sticky="w")
         ttk.Label(o, text="Each host gets their own voice in the Voice tab.", foreground="#666").grid(
-            row=3, column=1, columnspan=5, sticky="w", padx=6)
+            row=4, column=1, columnspan=5, sticky="w", padx=6)
 
         mf = ttk.Frame(f)
         mf.pack(fill="x", pady=(8, 0))
@@ -603,6 +744,33 @@ class App(tk.Tk):
                                    f"{sources.source_words(src):,} words")
         self.run_bg("Loading page", lambda: sources.load_source(url), done)
 
+    def translate(self):
+        if not self.project or not self.project.get("slides"):
+            messagebox.showinfo("Translate", "Open or write a project first.")
+            return
+        lang = self.lang_var.get()
+        if not messagebox.askyesno("Translate", f"Make a {lang} copy of “{self.project.get('title')}”?\n"
+                                                f"The voices switch to {lang} ones."):
+            return
+        self.apply_slide(quiet=True)
+        proj = copy.deepcopy(self.project)
+
+        def work():
+            return script_gen.translate_project(self._llm(), proj, lang, log=self.log,
+                                                cancel=self.cancel_flag.is_set)
+
+        def done(p):
+            if not p:
+                return
+            v1, v2 = tts.LANGUAGE_VOICES.get(lang, tts.LANGUAGE_VOICES["English"])
+            self.s.update(voice=v1, voice2=v2)
+            self.rebuild_voice_list()
+            self.set_project(p, os.path.join(PROJECTS_DIR, slugify(p["title"]) + "-" + lang.lower()))
+            self.save_project(quiet=True)
+            self.nb.select(self.tab_slides)
+            self.log(f"Translated into {lang}. Check the slides, then render.")
+        self.run_bg("Translating", work, done)
+
     def _hosts(self):
         fmt = {v: k for k, v in script_gen.FORMATS.items()}.get(self.fmt_var.get(), "narrator")
         names = [v.get().strip() for v in self.host_vars]
@@ -616,6 +784,7 @@ class App(tk.Tk):
         minutes = max(1, int(self.min_var.get() or 10))
         fmt, hosts = self._hosts()
         aud, tone, extra = self.aud_var.get(), self.tone_var.get(), self.extra_var.get()
+        lang, fc = self.lang_var.get(), self.fc_on.get()
         if mode == "own":
             text = self.own_text.get("1.0", "end").strip()
             if not text:
@@ -656,7 +825,8 @@ class App(tk.Tk):
                 return script_gen.generate_project(self._llm(), t or (src["title"] if src else topic), minutes,
                                                    aud, tone, ex, log=self.log,
                                                    progress=lambda p: self.progress(p, None), cancel=cancel,
-                                                   source=src, fmt=fmt, speakers=hosts)
+                                                   source=src, fmt=fmt, speakers=hosts, language=lang,
+                                                   factcheck=fc)
 
         def done(proj):
             if not proj:
@@ -715,7 +885,9 @@ class App(tk.Tk):
         self.spk_box = ttk.Combobox(r0, textvariable=self.spk_var, width=12)
         self.spk_box.pack(side="left", padx=6)
         self.comfy_slide = tk.BooleanVar()
-        ttk.Checkbutton(r0, text="Use ComfyUI for this slide", variable=self.comfy_slide).pack(side="left")
+        ttk.Checkbutton(r0, text="ComfyUI picture", variable=self.comfy_slide).pack(side="left")
+        self.clip_slide = tk.BooleanVar()
+        ttk.Checkbutton(r0, text="ComfyUI video clip", variable=self.clip_slide).pack(side="left", padx=6)
         ttk.Label(ed, text="Narration").pack(anchor="w", pady=(6, 0))
         self.narr = tk.Text(ed, height=4, wrap="word", font=("Segoe UI", 10))
         self.narr.pack(fill="x")
@@ -756,6 +928,7 @@ class App(tk.Tk):
         self.spk_box["values"] = self.project.get("speakers") or []
         self.spk_var.set(s.get("speaker", ""))
         self.comfy_slide.set(s.get("visual") == "comfy")
+        self.clip_slide.set(bool(s.get("clip")))
         self.narr.delete("1.0", "end")
         self.narr.insert("1.0", s.get("narration", ""))
         self.scene.delete("1.0", "end")
@@ -793,6 +966,10 @@ class App(tk.Tk):
             s["visual"] = "comfy"
         else:
             s.pop("visual", None)
+        if self.clip_slide.get():
+            s["clip"] = True
+        else:
+            s.pop("clip", None)
         if not quiet:
             i = self.sel
             self.refresh_list()
@@ -1072,6 +1249,37 @@ class App(tk.Tk):
                                                                                                 padx=6)
         ttk.Checkbutton(c, text="Slow zoom (Ken Burns; renders slower)", variable=self.zoom_on).pack(
             side="left", padx=16)
+        self.anim_on = tk.BooleanVar(value=self.s.get("animate", True))
+        ttk.Checkbutton(c, text="Animate figures (blink, talk, gesture)", variable=self.anim_on).pack(
+            side="left", padx=16)
+
+        w = ttk.LabelFrame(f, text="ComfyUI video clips (e.g. Wan 2.2 image-to-video) — optional, slow", padding=10)
+        w.pack(fill="x", pady=10)
+        r1 = ttk.Frame(w)
+        r1.pack(fill="x")
+        ttk.Label(r1, text="ComfyUI folder (for Start/Stop)").pack(side="left")
+        self.comfy_dir = tk.StringVar(value=self.s.get("comfy_dir", ""))
+        ttk.Entry(r1, textvariable=self.comfy_dir, width=50).pack(side="left", padx=6)
+        ttk.Button(r1, text="…", width=3, command=lambda: self.comfy_dir.set(
+            filedialog.askdirectory() or self.comfy_dir.get())).pack(side="left")
+        r2 = ttk.Frame(w)
+        r2.pack(fill="x", pady=6)
+        self.wan_mode = tk.StringVar(value=self.s.get("wan_mode", "off"))
+        for val, txt in [("off", "Off"), ("sections", "Animate the first slide of each section"),
+                         ("ticked", "Only slides I tick in the Slides tab")]:
+            ttk.Radiobutton(r2, text=txt, variable=self.wan_mode, value=val).pack(side="left", padx=(0, 12))
+        ttk.Label(r2, text="max clips").pack(side="left")
+        self.wan_max = tk.IntVar(value=int(self.s.get("wan_max", 6)))
+        ttk.Spinbox(r2, from_=1, to=50, textvariable=self.wan_max, width=5).pack(side="left", padx=4)
+        r3 = ttk.Frame(w)
+        r3.pack(fill="x")
+        ttk.Label(r3, text="Video workflow (API format, with {{IMAGE}} in Load Image and {{PROMPT}})").pack(
+            side="left")
+        self.wan_wf = tk.StringVar(value=self.s.get("wan_workflow", ""))
+        ttk.Entry(r3, textvariable=self.wan_wf, width=40).pack(side="left", padx=6)
+        ttk.Button(r3, text="…", width=3, command=lambda: self.wan_wf.set(
+            filedialog.askopenfilename(filetypes=[("Workflow JSON", "*.json")]) or self.wan_wf.get())).pack(
+            side="left")
 
     def pick_color(self):
         c = colorchooser.askcolor(self.accent_var.get() or "#e4572e")[1]
@@ -1091,10 +1299,18 @@ class App(tk.Tk):
         self.norm_on = tk.BooleanVar(value=self.s.get("normalize_audio", True))
         self.enc_var = tk.StringVar(value=self.s.get("encoder", "auto"))
         ttk.Label(a, text="Background music").grid(row=0, column=0, sticky="w")
-        ttk.Entry(a, textvariable=self.music_var, width=60).grid(row=0, column=1, padx=6, pady=4, sticky="w")
-        ttk.Button(a, text="…", width=3, command=lambda: self.music_var.set(
+        self.music_choices = {"No music": ""}
+        self.music_choices.update({label: "builtin:" + k for k, label in sfx.MUSIC_TRACKS.items()})
+        cur = next((l for l, v in self.music_choices.items() if v == self.music_var.get()),
+                   self.music_var.get() or "No music")
+        self.music_label = tk.StringVar(value=cur)
+        mf = ttk.Frame(a)
+        mf.grid(row=0, column=1, sticky="w", padx=6, pady=4)
+        ttk.Combobox(mf, textvariable=self.music_label, values=list(self.music_choices), width=50).pack(side="left")
+        ttk.Button(mf, text="Your file…", command=lambda: self.music_label.set(
             filedialog.askopenfilename(filetypes=[("Audio", "*.mp3 *.wav *.m4a *.ogg *.flac")]) or
-            self.music_var.get())).grid(row=0, column=2)
+            self.music_label.get())).pack(side="left", padx=4)
+        ttk.Button(mf, text="▶", width=3, command=self.preview_music).pack(side="left")
         ttk.Label(a, text="Music volume").grid(row=1, column=0, sticky="w")
         ttk.Scale(a, from_=0, to=0.4, variable=self.music_vol, length=200).grid(row=1, column=1, sticky="w",
                                                                                 padx=6)
@@ -1105,6 +1321,37 @@ class App(tk.Tk):
         ttk.Label(a, text="Encoder").grid(row=4, column=0, sticky="w")
         ttk.Combobox(a, textvariable=self.enc_var, values=["auto", "nvenc", "x264"], state="readonly",
                      width=8).grid(row=4, column=1, sticky="w", padx=6, pady=4)
+        ttk.Label(a, text="Sound effects").grid(row=5, column=0, sticky="w")
+        self.sfx_label = tk.StringVar(value=sfx.SFX_LEVELS.get(self.s.get("sfx", "subtle")))
+        ttk.Combobox(a, textvariable=self.sfx_label, values=list(sfx.SFX_LEVELS.values()), state="readonly",
+                     width=44).grid(row=5, column=1, sticky="w", padx=6, pady=4)
+        xf = ttk.Frame(a)
+        xf.grid(row=6, column=1, sticky="w", padx=6)
+        self.thumb_on = tk.BooleanVar(value=self.s.get("make_thumbnail", True))
+        self.shorts_on = tk.BooleanVar(value=self.s.get("make_shorts", True))
+        self.shorts_n = tk.IntVar(value=int(self.s.get("shorts_count", 3)))
+        ttk.Checkbutton(xf, text="Make a thumbnail", variable=self.thumb_on).pack(side="left")
+        ttk.Checkbutton(xf, text="Make Shorts:", variable=self.shorts_on).pack(side="left", padx=(16, 4))
+        ttk.Spinbox(xf, from_=1, to=10, textvariable=self.shorts_n, width=4).pack(side="left")
+
+        y = ttk.LabelFrame(f, text="YouTube", padding=10)
+        y.pack(fill="x", pady=(10, 0))
+        ttk.Label(y, text="Google OAuth client file").pack(side="left")
+        self.yt_secret = tk.StringVar(value=self.s.get("yt_client_secret", ""))
+        ttk.Entry(y, textvariable=self.yt_secret, width=34).pack(side="left", padx=4)
+        ttk.Button(y, text="…", width=3, command=lambda: self.yt_secret.set(
+            filedialog.askopenfilename(filetypes=[("Client secret", "*.json")]) or self.yt_secret.get())).pack(
+            side="left")
+        ttk.Button(y, text="How to get it", command=lambda: messagebox.showinfo(
+            "YouTube setup", youtube.__doc__.strip())).pack(side="left", padx=4)
+        self.yt_status = tk.StringVar(value="Connected" if youtube.connected() else "Not connected")
+        ttk.Button(y, text="Connect", command=self.yt_connect).pack(side="left", padx=(10, 2))
+        ttk.Button(y, text="Disconnect", command=self.yt_disconnect).pack(side="left")
+        ttk.Label(y, textvariable=self.yt_status, foreground="#2a7").pack(side="left", padx=8)
+        self.yt_privacy = tk.StringVar(value=self.s.get("yt_privacy", "private"))
+        ttk.Combobox(y, textvariable=self.yt_privacy, values=youtube.PRIVACY, state="readonly", width=9).pack(
+            side="right")
+        ttk.Button(y, text="⬆ Upload last render", command=self.yt_upload_last).pack(side="right", padx=6)
 
         b = ttk.Frame(f)
         b.pack(fill="x", pady=10)
@@ -1116,6 +1363,48 @@ class App(tk.Tk):
         self.logbox = tk.Text(f, height=20, state="disabled", wrap="word", font=("Consolas", 9),
                               background="#111", foreground="#ddd")
         self.logbox.pack(fill="both", expand=True)
+
+    def preview_music(self):
+        v = self.music_choices.get(self.music_label.get(), self.music_label.get())
+        if not v:
+            return
+        if v.startswith("builtin:"):
+            out = os.path.join(tempfile.gettempdir(), f"stick_music_{v[8:]}.wav")
+            self.run_side(lambda: sfx.make_music(v[8:], 12, out), lambda p: play_wav(p))
+        elif v.lower().endswith(".wav"):
+            play_wav(v)
+        else:
+            open_path(v)
+
+    def yt_connect(self):
+        self._collect_settings()
+        secret = self.s.get("yt_client_secret", "")
+
+        def work():
+            self.yt, name = youtube.connect(secret, log=self.log)
+            return name
+        self.run_side(work, lambda name: self.yt_status.set(f"Connected: {name}"))
+
+    def yt_disconnect(self):
+        youtube.disconnect()
+        self.yt = None
+        self.yt_status.set("Not connected")
+
+    def yt_upload_last(self):
+        res = self.last_result
+        if not res or not res.get("video") or not self.project:
+            messagebox.showinfo("YouTube", "Render a video first.")
+            return
+        self._collect_settings()
+        settings, proj, priv = copy.deepcopy(self.s), copy.deepcopy(self.project), self.yt_privacy.get()
+
+        def work():
+            return youtube.upload_result(self._youtube(settings), proj, res, priv,
+                                         shorts=bool(res.get("shorts")), log=self.log,
+                                         progress=lambda f: self.progress(f, "Uploading"),
+                                         cancel=self.cancel_flag.is_set)
+        self.run_bg("Uploading to YouTube", work,
+                    lambda links: links and messagebox.showinfo("YouTube", "Uploaded:\n" + "\n".join(links)))
 
     def render(self, images_only=False):
         if not self.project or not self.project.get("slides"):
@@ -1135,6 +1424,7 @@ class App(tk.Tk):
 
         def done(res):
             if res and res.get("video"):
+                self.last_result = res
                 if messagebox.askyesno("Done", f"Video finished ({fmt_ts(res['duration'])}).\n\nOpen the folder?"):
                     open_path(os.path.dirname(res["video"]))
             elif res and res.get("images"):
@@ -1145,6 +1435,155 @@ class App(tk.Tk):
     def open_output(self):
         if self.project_dir and os.path.isdir(self.project_dir):
             open_path(self.project_dir)
+
+    # ------------------------------------------------------------ tab 6: batch
+    BATCH_FILE = os.path.join(APP_DIR, "batch.json")
+
+    def _build_batch_tab(self):
+        f = ttk.Frame(self.nb, padding=12)
+        self.nb.add(f, text="6  Batch")
+        self.tab_batch = f
+        ttk.Label(f, text="Make many videos in a row (e.g. overnight)", style="H.TLabel").pack(anchor="w")
+        ttk.Label(f, text="One topic or link per line. Each video uses the choices on the ★ Easy tab "
+                          "(length, who talks, voice, language, Shorts, YouTube upload).",
+                  foreground="#555").pack(anchor="w", pady=(2, 6))
+        self.batch_in = tk.Text(f, height=6, wrap="word", font=("Segoe UI", 10))
+        self.batch_in.pack(fill="x")
+        r = ttk.Frame(f)
+        r.pack(fill="x", pady=6)
+        ttk.Button(r, text="＋ Add to queue", command=self.batch_add).pack(side="left")
+        ttk.Button(r, text="💡 Add 5 ideas", command=self.batch_ideas).pack(side="left", padx=6)
+        ttk.Button(r, text="▶ Start batch", style="Big.TButton", command=self.batch_start).pack(side="left",
+                                                                                               padx=(20, 4))
+        ttk.Button(r, text="■ Stop after this video", command=self.batch_stop).pack(side="left")
+        ttk.Button(r, text="Remove selected", command=self.batch_remove).pack(side="right")
+        ttk.Button(r, text="Clear finished", command=self.batch_clear).pack(side="right", padx=6)
+        ttk.Button(r, text="Retry failed", command=self.batch_retry).pack(side="right")
+        self.batch_list = tk.Listbox(f, font=("Segoe UI", 10), activestyle="none")
+        self.batch_list.pack(fill="both", expand=True)
+        self.batch_list.bind("<Double-Button-1>", lambda e: self.batch_open())
+        self.batch_items = []
+        try:
+            with open(self.BATCH_FILE, encoding="utf-8") as fh:
+                self.batch_items = json.load(fh)
+            for it in self.batch_items:
+                if it.get("status") == "working":
+                    it["status"] = "waiting"
+        except Exception:
+            pass
+        self.batch_refresh()
+
+    def batch_save(self):
+        try:
+            with open(self.BATCH_FILE, "w", encoding="utf-8") as fh:
+                json.dump(self.batch_items, fh, indent=1)
+        except OSError:
+            pass
+
+    def batch_refresh(self):
+        icons = {"waiting": "⏳", "working": "⚙️", "done": "✅", "failed": "❌"}
+        self.batch_list.delete(0, "end")
+        for it in self.batch_items:
+            extra = ""
+            if it.get("status") == "done":
+                extra = f"  →  {os.path.basename(it.get('video', ''))}" + (f"  {it['link']}" if it.get("link") else "")
+            elif it.get("status") == "failed":
+                extra = f"  ({it.get('error', '')[:80]})"
+            self.batch_list.insert("end", f"{icons.get(it.get('status'), '?')}  {it['text'][:90]}{extra}")
+        self.batch_save()
+
+    def batch_add(self):
+        lines = [l.strip() for l in self.batch_in.get("1.0", "end").splitlines() if l.strip()]
+        self.batch_items += [{"text": l, "status": "waiting"} for l in lines]
+        self.batch_in.delete("1.0", "end")
+        self.batch_refresh()
+
+    def batch_ideas(self):
+        url, niche = self.ollama_url.get().strip(), self.niche_var.get().strip()
+        avoid = [it["text"] for it in self.batch_items][-30:]
+
+        def work():
+            llm = script_gen.Ollama(url)
+            llm.auto_model(self.model_var.get().strip(), log=self.log)
+            return script_gen.suggest_topics(llm, niche, 5, avoid, log=self.log)
+
+        def done(ideas):
+            for i in ideas or []:
+                self.batch_items.append({"text": i["title"], "status": "waiting"})
+            self.batch_refresh()
+        self.run_bg("Thinking of ideas", work, done)
+
+    def batch_remove(self):
+        for i in sorted(self.batch_list.curselection(), reverse=True):
+            if self.batch_items[i].get("status") != "working":
+                del self.batch_items[i]
+        self.batch_refresh()
+
+    def batch_clear(self):
+        self.batch_items = [it for it in self.batch_items if it.get("status") != "done"]
+        self.batch_refresh()
+
+    def batch_retry(self):
+        for it in self.batch_items:
+            if it.get("status") == "failed":
+                it["status"] = "waiting"
+        self.batch_refresh()
+
+    def batch_open(self):
+        cur = self.batch_list.curselection()
+        if cur and self.batch_items[cur[0]].get("video"):
+            open_path(os.path.dirname(self.batch_items[cur[0]]["video"]))
+
+    def batch_stop(self):
+        self.batch_running = False
+        self.log("Batch will stop after the current video (⏹ Stop current job stops right away).")
+
+    def batch_start(self):
+        if not any(it.get("status") == "waiting" for it in self.batch_items):
+            messagebox.showinfo("Batch", "Add some topics or links to the queue first.")
+            return
+        opts = self.easy_options()
+        self._collect_settings()
+        self.save_settings()
+        settings = copy.deepcopy(self.s)
+        cancel = self.cancel_flag.is_set
+        self.batch_running = True
+
+        def refresh():
+            self.q.put(("call", self.batch_refresh))
+
+        def work():
+            done_n = 0
+            while self.batch_running and not cancel():
+                it = next((x for x in self.batch_items if x.get("status") == "waiting"), None)
+                if it is None:
+                    break
+                it["status"] = "working"
+                refresh()
+                n_left = sum(1 for x in self.batch_items if x.get("status") in ("waiting", "working"))
+                try:
+                    res = self.make_video_job(it["text"], opts, settings,
+                                              lambda m: self.log(f"[batch, {n_left} left] {m}"),
+                                              lambda f, m=None: self.progress(f, m), cancel)
+                    it.update(status="done", video=res["video"], link=(res.get("links") or [""])[0])
+                    self.last_result = res
+                    done_n += 1
+                except Exception as e:
+                    if cancel() or "Cancelled" in str(e) or isinstance(e, Cancelled):
+                        it["status"] = "waiting"
+                        refresh()
+                        break
+                    it.update(status="failed", error=str(e)[:200])
+                    self.log(f"Batch item failed: {e}")
+                refresh()
+            return done_n
+
+        def done(n):
+            self.batch_running = False
+            self.batch_refresh()
+            if n:
+                self.log(f"Batch finished {n} video(s).")
+        self.run_bg("Running batch", work, done)
 
     # ------------------------------------------------------------ settings / projects
     def _collect_settings(self):
@@ -1168,14 +1607,27 @@ class App(tk.Tk):
                      ground_line=self.ground_on.get(), wobble=round(float(self.wobble_var.get()), 2),
                      image_mode=self.img_mode.get(), comfy_url=self.comfy_url.get().strip(),
                      comfy_workflow=self.comfy_wf.get().strip(), fade=float(self.fade_var.get()),
-                     slow_zoom=self.zoom_on.get())
-        if hasattr(self, "music_var"):
-            s.update(music_path=self.music_var.get().strip(), music_volume=round(float(self.music_vol.get()), 3),
+                     slow_zoom=self.zoom_on.get(), animate=self.anim_on.get(), comfy_dir=self.comfy_dir.get().strip(),
+                     wan_mode=self.wan_mode.get(), wan_max=int(self.wan_max.get() or 6),
+                     wan_workflow=self.wan_wf.get().strip())
+            self.comfy_svc.folder = s["comfy_dir"]
+            self.comfy_svc.url = s["comfy_url"].rstrip("/")
+        if hasattr(self, "easy_len"):
+            s.update(auto_upload=self.auto_up.get(), minutes=int(self.easy_len.get().split()[0]))
+        if hasattr(self, "music_label"):
+            ml = self.music_label.get().strip()
+            inv_sfx = {v: k for k, v in sfx.SFX_LEVELS.items()}
+            s.update(sfx=inv_sfx.get(self.sfx_label.get(), "subtle"), make_thumbnail=self.thumb_on.get(),
+                     make_shorts=self.shorts_on.get(), shorts_count=int(self.shorts_n.get() or 3),
+                     yt_client_secret=self.yt_secret.get().strip(), yt_privacy=self.yt_privacy.get())
+            s.update(music_path=self.music_choices.get(ml, ml), music_volume=round(float(self.music_vol.get()), 3),
                      burn_subtitles=self.burn_on.get(), normalize_audio=self.norm_on.get(),
                      encoder=self.enc_var.get())
         if hasattr(self, "model_var"):
             fmt, hosts = self._hosts()
-            s.update(format=fmt, hosts=hosts, niche=self.niche_var.get().strip())
+            s.update(format=fmt, hosts=hosts, niche=self.niche_var.get().strip(), language=self.lang_var.get(),
+                     factcheck=self.fc_on.get())
+            self.ollama_svc.url = self.ollama_url.get().strip().rstrip("/")
             s.update(ollama_model=self.model_var.get().strip(), ollama_url=self.ollama_url.get().strip(),
                      minutes=int(self.min_var.get() or 10), audience=self.aud_var.get(), tone=self.tone_var.get())
 

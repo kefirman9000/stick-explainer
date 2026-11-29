@@ -295,7 +295,14 @@ def split_text_into_chunks(text, target_words=40, max_words=65):
 
 
 # ------------------------------------------------------------------ generation
-def make_outline(llm, topic, minutes, audience, tone, extra, log=print, cancel=None, source=None):
+def lang_rule(language):
+    if not language or language.lower().startswith("english"):
+        return ""
+    return (f"\nWrite ALL viewer-facing text (title, description, narration, captions, speech bubbles, labels) "
+            f"in {language}. Keep JSON keys and pose/prop names in English.\n")
+
+
+def make_outline(llm, topic, minutes, audience, tone, extra, log=print, cancel=None, source=None, language=""):
     n_sections = max(2, min(18, round(minutes / 2.5)))
     src_block = ""
     if source:
@@ -310,8 +317,9 @@ Length: about {minutes} minutes of narration (~{int(minutes * WORDS_PER_MIN)} wo
 Audience: {audience}
 Tone: {tone}
 {('Extra instructions: ' + extra) if extra else ''}
-{src_block}
+{src_block}{lang_rule(language)}
 Return JSON: {{"title": "catchy YouTube title", "description": "2-3 sentence YouTube description",
+"thumbnail_text": "2-4 punchy words for the thumbnail", "tags": ["8-15 YouTube tags"],
 "sections": [{{"title": "...", "summary": "what this section covers", "key_points": ["...", "..."]{', "source_sections": [0, 2]' if source else ''}}}]}}
 Use exactly {n_sections} sections. The first section is a hook/intro that makes viewers want to keep watching.
 The last section is a recap and outro. Points must be factual and specific; no filler."""
@@ -319,11 +327,13 @@ The last section is a recap and outro. Points must be factual and specific; no f
     secs = [s for s in data.get("sections", []) if isinstance(s, dict) and s.get("title")]
     if not secs:
         raise OllamaError("Outline had no sections")
-    return {"title": data.get("title") or topic, "description": data.get("description", ""), "sections": secs}
+    tags = data.get("tags") if isinstance(data.get("tags"), list) else []
+    return {"title": data.get("title") or topic, "description": data.get("description", ""), "sections": secs,
+            "thumbnail_text": str(data.get("thumbnail_text") or "")[:40], "tags": [str(t)[:40] for t in tags][:15]}
 
 
 def write_section(llm, outline, idx, words, tone, prev_tail, log=print, cancel=None, source=None,
-                  fmt="narrator", speakers=("Narrator",)):
+                  fmt="narrator", speakers=("Narrator",), language=""):
     sec = outline["sections"][idx]
     src_block = ""
     if source:
@@ -345,7 +355,7 @@ Tone: {tone}
 Target: about {words} words of narration split into about {n_slides} slides.
 {('The previous slide ended with: "' + prev_tail + '". Continue smoothly, do not repeat it or re-introduce the video.') if prev_tail else 'This is the very start of the video: open with a strong hook.'}
 {'This is the last section: wrap up and end with a short sign-off.' if idx == len(outline['sections']) - 1 else 'Do not wrap up the whole video yet.'}
-{src_block}
+{src_block}{lang_rule(language)}
 {format_rules(fmt, list(speakers))}
 
 {rules}
@@ -406,7 +416,7 @@ Return JSON: {{"slides": [ ... exactly {len(part)} slides in the same order ... 
 
 def generate_project(llm, topic, minutes=10, audience="curious adults", tone="friendly, clear, a little funny",
                      extra="", log=print, progress=None, cancel=None, source=None, fmt="narrator",
-                     speakers=("Narrator",)):
+                     speakers=("Narrator",), language="English", factcheck=True):
     speakers = [x for x in speakers if x] or ["Narrator"]
     speakers = speakers[:{"narrator": 1, "duo": 2, "trio": 3}.get(fmt, 1)]
     if source:
@@ -414,7 +424,8 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
             f"{src_mod.source_words(source)} words")
         topic = topic or source["title"]
     log(f"Planning outline with {llm.model}…")
-    outline = make_outline(llm, topic, minutes, audience, tone, extra, log=log, cancel=cancel, source=source)
+    outline = make_outline(llm, topic, minutes, audience, tone, extra, log=log, cancel=cancel, source=source,
+                           language=language)
     n = len(outline["sections"])
     log(f"Title: {outline['title']}  ({n} sections)")
     total_words = minutes * WORDS_PER_MIN
@@ -428,13 +439,17 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
         log(f"Writing section {i + 1}/{n}: {sec['title']} (~{share} words)")
         prev_tail = slides[-1]["narration"][-200:] if slides else ""
         sec_slides = write_section(llm, outline, i, share, tone, prev_tail, log=log, cancel=cancel,
-                                   source=source, fmt=fmt, speakers=speakers)
+                                   source=source, fmt=fmt, speakers=speakers, language=language)
         for sl in sec_slides:
             if sl.get("speaker") not in speakers:
                 sl["speaker"] = speakers[0]
         slides.extend(sec_slides)
         if progress:
-            progress((i + 1) / n)
+            progress((i + 1) / n * (0.85 if factcheck else 1.0))
+    if factcheck:
+        fact_check(llm, slides, outline, source, log=log, cancel=cancel, language=language)
+        if progress:
+            progress(1.0)
     words = sum(word_count(s["narration"]) for s in slides)
     log(f"Script done: {len(slides)} slides, {words} words (~{words / WORDS_PER_MIN:.1f} min)")
     desc = outline["description"]
@@ -443,7 +458,102 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
         if "wikipedia.org" in source["url"]:
             desc += " (text available under CC BY-SA 4.0)"
     return {"title": outline["title"], "topic": topic, "description": desc, "format": fmt,
-            "speakers": speakers, "outline": outline["sections"], "slides": slides}
+            "speakers": speakers, "outline": outline["sections"], "slides": slides, "language": language,
+            "thumbnail_text": outline.get("thumbnail_text", ""), "tags": outline.get("tags", [])}
+
+
+def fact_check(llm, slides, outline, source=None, log=print, cancel=None, language=""):
+    """Second pass: fix lines that contradict the source (or, without a source, clear factual errors)."""
+    log("Fact-checking the script…")
+    fixed = 0
+    by_sec = {}
+    for i, sl in enumerate(slides):
+        by_sec.setdefault(sl.get("section", ""), []).append(i)
+    secs = {s["title"]: s for s in outline.get("sections", [])}
+    for title, idxs in by_sec.items():
+        if cancel and cancel():
+            raise OllamaError("Cancelled")
+        lines = "\n".join(f"{k}: {slides[i]['narration']}" for k, i in enumerate(idxs))
+        if source:
+            sec = secs.get(title, {})
+            ref = src_mod.source_text_for(source, sec.get("source_sections"), title + " " + lines[:400])
+            how = (f"Check every line against this source. Flag lines that contradict it or state specific facts "
+                   f"(numbers, dates, names) it does not support.\nSource:\n<<<\n{ref}\n>>>")
+        else:
+            how = ("Using well-established knowledge, flag only lines with clear factual errors (wrong numbers, "
+                   "dates, names, cause and effect). Do not flag opinions, simplifications or style.")
+        user = f"""{how}
+Script lines (index: text):
+{lines}
+For each flagged line give a corrected version that keeps the same tone, length and speaker voice{(' and stays in ' + language) if language and not language.lower().startswith('english') else ''}.
+Return JSON: {{"fixes": [{{"index": 0, "problem": "short reason", "fixed": "corrected line"}}]}}  (empty list if all correct)"""
+        try:
+            data = llm.chat_json("You are a meticulous fact-checker for educational videos. Reply with JSON only.",
+                                 user, log=log, cancel=cancel)
+        except OllamaError as e:
+            if "Cancelled" in str(e) or "reach" in str(e):
+                raise
+            continue
+        for fx in (data.get("fixes", []) if isinstance(data, dict) else []) or []:
+            try:
+                k = int(fx.get("index"))
+                new = re.sub(r"\s+", " ", str(fx.get("fixed") or "")).strip()
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= k < len(idxs)) or not new:
+                continue
+            old = slides[idxs[k]]["narration"]
+            if new == old or not (0.5 <= word_count(new) / max(1, word_count(old)) <= 1.7):
+                continue
+            slides[idxs[k]]["narration"] = new
+            fixed += 1
+            log(f"  fixed slide {idxs[k] + 1}: {str(fx.get('problem', ''))[:90]}")
+    log(f"Fact-check done: {fixed} line(s) corrected")
+    return fixed
+
+
+def translate_project(llm, project, language, log=print, cancel=None, batch=8):
+    """Translate every viewer-facing text of a project. Returns a new project dict."""
+    import copy as _copy
+    proj = _copy.deepcopy(project)
+    slides = proj["slides"]
+    log(f"Translating {len(slides)} slides into {language}…")
+    head = llm.chat_json("You translate video scripts. Reply with JSON only.",
+                         f"Translate into {language}. Return JSON {{\"title\": ..., \"description\": ..., "
+                         f"\"thumbnail_text\": ...}}\n" + json.dumps({k: proj.get(k, "") for k in
+                                                                     ("title", "description", "thumbnail_text")},
+                                                                    ensure_ascii=False), log=log, cancel=cancel)
+    for k in ("title", "description", "thumbnail_text"):
+        if isinstance(head, dict) and head.get(k):
+            proj[k] = str(head[k])
+    for b in range(0, len(slides), batch):
+        part = slides[b:b + batch]
+        items = []
+        for sl in part:
+            items.append({"narration": sl.get("narration", ""), "caption": sl.get("caption", ""),
+                          "section": sl.get("section", ""),
+                          "bubbles": [f.get("say") or f.get("think") or "" for f in sl.get("figures", [])],
+                          "labels": [p.get("label", "") for p in sl.get("props", [])]})
+        log(f"  slides {b + 1}-{b + len(part)}")
+        data = llm.chat_json("You translate video scripts naturally for narration. Reply with JSON only.",
+                             f"Translate every string value into {language}, keeping the same structure and "
+                             f"list lengths. Empty strings stay empty.\nReturn JSON {{\"items\": [...]}}\n"
+                             + json.dumps(items, ensure_ascii=False), log=log, cancel=cancel)
+        got = data.get("items", []) if isinstance(data, dict) else []
+        for sl, src, tr in zip(part, items, got):
+            if not isinstance(tr, dict):
+                continue
+            for k in ("narration", "caption", "section"):
+                if tr.get(k) and src[k]:
+                    sl[k] = str(tr[k])
+            for f, t in zip(sl.get("figures", []), tr.get("bubbles") or []):
+                if t and (f.get("say") or f.get("think")):
+                    f["say" if f.get("say") else "think"] = str(t)
+            for p, t in zip(sl.get("props", []), tr.get("labels") or []):
+                if t and p.get("label"):
+                    p["label"] = str(t)
+    proj["language"] = language
+    return proj
 
 
 def suggest_topics(llm, niche="", n=12, avoid=(), log=print, cancel=None):

@@ -1,0 +1,102 @@
+"""Cheap, good-looking stick figure animation.
+
+Each slide only needs a handful of distinct pictures (mouth open/closed x blink x gesture A/B).
+A timeline built from the narration's loudness says which picture to show when, and ffmpeg's
+concat demuxer turns that into video — no per-frame drawing.
+"""
+import math
+import os
+import random
+import wave
+
+import numpy as np
+
+from .slide import render_slide, talker_index
+
+TICK = 1 / 12.0  # 12 drawings per second, like hand-drawn animation
+
+
+def loudness_track(wav_path, tick=TICK):
+    with wave.open(wav_path, "rb") as w:
+        sr = w.getframerate()
+        data = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32) / 32768.0
+        if w.getnchannels() > 1:
+            data = data.reshape(-1, w.getnchannels()).mean(axis=1)
+    hop = max(1, int(sr * tick))
+    n = int(math.ceil(len(data) / hop))
+    rms = np.array([np.sqrt(np.mean(data[i * hop:(i + 1) * hop] ** 2) + 1e-12) for i in range(n)])
+    if not len(rms) or rms.max() < 1e-4:
+        return np.zeros(n, dtype=bool)
+    thresh = max(0.01, np.percentile(rms, 90) * 0.28)
+    return rms > thresh
+
+
+def timeline(wav_path, total_dur, talks=True, seed=0, tick=TICK):
+    """[(state, seconds)] where state = (talk, blink, alt)."""
+    rng = random.Random(seed)
+    n = max(1, int(round(total_dur / tick)))
+    loud = loudness_track(wav_path, tick) if talks else np.zeros(0, dtype=bool)
+    speaking_until = len(loud)
+    # mouth: open when loud, but never hold open for more than 3 ticks (reads as talking, not shouting)
+    mouth = np.zeros(n, dtype=bool)
+    run = 0
+    for i in range(min(n, len(loud))):
+        if loud[i] and run < 3:
+            mouth[i] = True
+            run += 1
+        else:
+            run = 0
+    blink = np.zeros(n, dtype=bool)
+    t = rng.uniform(0.8, 2.5)
+    while t < n * tick:
+        i = int(t / tick)
+        blink[i:i + 2] = True
+        t += rng.uniform(2.2, 5.0)
+    alt = np.zeros(n, dtype=bool)
+    if talks:
+        state, t = False, rng.uniform(1.0, 2.0)
+        i0 = 0
+        while i0 < min(n, speaking_until):
+            i1 = min(n, int(t / tick))
+            alt[i0:i1] = state
+            state = not state
+            i0 = i1
+            t += rng.uniform(1.4, 2.6)
+    states = list(zip(mouth.tolist(), blink.tolist(), alt.tolist()))
+    out = []
+    for st in states:
+        if out and out[-1][0] == st:
+            out[-1][1] += tick
+        else:
+            out.append([st, tick])
+    # make the total exact
+    diff = total_dur - sum(d for _, d in out)
+    out[-1][1] = max(tick / 2, out[-1][1] + diff)
+    return [(tuple(s), d) for s, d in out]
+
+
+def can_animate(slide):
+    return any(isinstance(f, dict) for f in (slide.get("figures") or []))
+
+
+def build_frames(slide, style, frames_dir, key, tl):
+    """Render each distinct state once. Returns concat-list text."""
+    os.makedirs(frames_dir, exist_ok=True)
+    paths = {}
+    for st, _ in tl:
+        if st in paths:
+            continue
+        p = os.path.abspath(os.path.join(frames_dir, f"{key}_{int(st[0])}{int(st[1])}{int(st[2])}.png"))
+        if not os.path.isfile(p):
+            render_slide(slide, style, out_path=p, anim={"talk": st[0], "blink": st[1], "alt": st[2]})
+        paths[st] = p
+    lines = ["ffconcat version 1.0"]
+    for st, d in tl:
+        lines.append("file '" + paths[st].replace("\\", "/").replace("'", "'\\''") + "'")
+        lines.append(f"duration {d:.4f}")
+    lines.append("file '" + paths[tl[-1][0]].replace("\\", "/").replace("'", "'\\''") + "'")
+    return "\n".join(lines) + "\n"
+
+
+def slide_timeline(slide, wav_path, dur, seed):
+    return timeline(wav_path, dur, talks=talker_index(slide) >= 0, seed=seed)

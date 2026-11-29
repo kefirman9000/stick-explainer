@@ -24,6 +24,15 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
   - **▶ Preview** any voice or any slide.
 - **Output:** a 1080p MP4 (NVIDIA NVENC when available), an `.srt` subtitle file (or subtitles burned into the video), even loudness at -16 LUFS, optional background music, and `youtube_description.txt` with chapters and the source credit.
 - **Editing:** edit any slide's narration, caption, speaker or scene before rendering. Re-renders only redo the slides you changed.
+- **Animated stick figures:** they blink, their mouths move with the voice, and they gesture while talking.
+- **Extras for every video:** a 1280×720 thumbnail, plus up to 10 vertical **Shorts** (under 60 seconds, with big captions) cut from the strongest moments.
+- **Sound:** whooshes on new sections and pops or dings on big moments, plus three built-in music tracks (Calm pad, Curious plucks, Soft keys) made by the app, so there's nothing to license.
+- **Fact-check pass:** a second Ollama pass checks the script against the Wikipedia or article source (or against general knowledge) and fixes wrong lines.
+- **14 languages:** the script is written in the language you choose and the voices switch automatically (Kokoro for Spanish, French, Italian, Portuguese and Hindi; Piper for the rest). **Translate this project** makes a copy of any project in another language.
+- **ComfyUI video clips (optional):** animates key slides with your own image-to-video workflow, such as Wan 2.2.
+- **YouTube upload:** sends the video with its title, description, chapters, tags, thumbnail and subtitles, plus the Shorts.
+- **Batch mode:** queue many topics or links and let it make (and upload) them one after another, for example overnight.
+- **Start/Stop buttons** for Ollama and ComfyUI, with live status. **Free GPU** unloads their models from graphics memory, and Ollama's model is unloaded automatically before the voice and video steps.
 - **⟳ Update button:** pulls the newest version from GitHub. Your settings, projects and voices are kept.
 
 ## How to use it (Windows)
@@ -32,7 +41,7 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
 2. Double-click **Start Stick Explainer.bat**.
    - The first time, it installs everything by itself, including Python and Ollama if you don't have them (say **Y** when it asks). Just wait.
    - After that, the same file opens the app straight away.
-3. In the **★ Easy** tab, type a topic (or paste a Wikipedia link or an article), choose how long, and press **🎬 Make my video**.
+3. In the **★ Easy** tab, type a topic (or paste a Wikipedia link or an article, or press **🎲 Give me an idea**), choose how long, who talks, the voice and the language, and press **🎬 Make my video**.
 
 That's all. The video opens by itself when it's done.
 
@@ -46,7 +55,26 @@ That's all. The video opens by itself when it's done.
 2. **Slides:** edit narration, captions, speakers and scenes. **Preview** redraws a slide and **▶** plays it.
 3. **Voice:** pick a voice for each host, a style, and a speed; add premium keys or a cloning sample.
 4. **Look:** choose a theme, font, accent and wobble, and whether ComfyUI draws the pictures.
-5. **Render:** add music, burn in subtitles, and choose the encoder.
+5. **Render:** music (built-in or your own), sound effects, thumbnail and Shorts, subtitles, the encoder, and YouTube (connect once, then upload).
+6. **Batch:** a queue of topics or links that are made one after another.
+
+The bar at the top shows whether **Ollama** and **ComfyUI** are running and has **Start / Stop / Free GPU** buttons for each, plus **Stop sound** and **Stop current job**. To use ComfyUI's Start button, set your ComfyUI folder in the Look tab (portable build, git install or a folder with `main.py`).
+
+### YouTube setup (one time)
+
+1. Go to the [Google Cloud console](https://console.cloud.google.com/apis/library/youtube.googleapis.com), create a project and enable **YouTube Data API v3**.
+2. Set up the **OAuth consent screen** as External and add yourself as a test user.
+3. Go to **Credentials → Create OAuth client ID → Desktop app**, then download the JSON file.
+4. In the Render tab, pick that file and press **Connect**. Sign in once.
+
+Uploads are private by default. Custom thumbnails only work once your channel is phone-verified.
+
+### ComfyUI video clips (Wan 2.2 etc.)
+
+1. Build your image-to-video workflow in ComfyUI.
+2. Type `{{IMAGE}}` as the **Load Image** file name and `{{PROMPT}}` in the positive prompt. You can also put `{{SEED}}` in the seed field.
+3. Use **Export (API)** and pick the file in the Look tab.
+4. Choose to animate the first slide of each section, or only the slides you tick in the Slides tab (**ComfyUI video clip**). Clips loop for as long as the narration runs.
 
 Press **Load sample** in the toolbar to try a ready-made script without Ollama.
 

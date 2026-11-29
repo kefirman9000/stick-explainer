@@ -5,7 +5,7 @@ import math
 from PIL import Image, ImageDraw, ImageFilter
 
 from .fonts import get_font
-from .stickfig import (Pen, draw_figure, draw_prop, resolve_prop, resolve_pose, GROUNDED, ABOVE_HEAD_OK)
+from .stickfig import (Pen, draw_figure, figure_geometry, draw_prop, resolve_prop, resolve_pose, GROUNDED, ABOVE_HEAD_OK)
 
 SLOTS = {"far_left": 0.12, "left": 0.22, "center_left": 0.36, "center": 0.5, "center_right": 0.64,
          "right": 0.78, "far_right": 0.88}
@@ -150,10 +150,20 @@ def _sign(pen, d, x, cy, label, family, theme, S, W, big=False):
         d.text((x, y0 + 20 * S + lh * i + lh / 2), l, font=f, fill=theme["ink"], anchor="mm")
 
 
-def render_slide(slide, style=None, out_path=None, seed=None, background=None):
+def talker_index(slide):
+    figs = [f for f in (slide.get("figures") or []) if isinstance(f, dict)][:4]
+    for i, f in enumerate(figs):
+        if f.get("say"):
+            return i
+    return 0 if figs else -1
+
+
+def render_slide(slide, style=None, out_path=None, seed=None, background=None, anim=None):
     """slide: dict with caption, section, figures[], props[]. style: dict of options.
-    background: optional PIL image (e.g. from ComfyUI) used instead of drawn figures."""
+    background: optional PIL image (e.g. from ComfyUI) used instead of drawn figures.
+    anim: optional {"talk": bool, "blink": bool, "alt": bool} for animation frames."""
     style = style or {}
+    anim = anim or {}
     W0, H0 = style.get("width", 1920), style.get("height", 1080)
     S = 2  # supersample
     W, H = W0 * S, H0 * S
@@ -283,14 +293,18 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None):
                 target = W / 2
             facing = "right" if target >= x else "left"
         color = fg.get("color") if style.get("allow_colors", True) else None
-        g = draw_figure(pen, fg.get("pose"), x, ground_y, fig_h, facing, fg.get("expression"), color=color,
-                        accent_light=theme["accent_light"])
+        talking = bool(anim.get("talk")) and i == talker_index(slide)
+        g_now = draw_figure(pen, fg.get("pose"), x, ground_y, fig_h, facing, fg.get("expression"), color=color,
+                    accent_light=theme["accent_light"], talking=talking, blink=bool(anim.get("blink")),
+                    alt=bool(anim.get("alt")) and i == talker_index(slide), seed=(seed * 7 + i * 101) % 999983)
+        # anchors (bubbles, held items) use the resting pose so they don't jump between frames
+        g = figure_geometry(fg.get("pose"), x, ground_y, fig_h, facing)
         s = g["_facing"]
         hx, hy = g["head"]
         r = g["_head_r"]
         holding = resolve_prop(fg.get("holding"))
         if holding:
-            hand = g["front_hand"]
+            hand = g_now["front_hand"]
             draw_prop(pen, holding, hand[0] + s * 40 * S, hand[1] - 30 * S, 140 * S, theme["accent"],
                       theme["accent_light"], font_fn)
         above = resolve_prop(fg.get("above"))

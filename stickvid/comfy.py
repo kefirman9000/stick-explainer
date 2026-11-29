@@ -7,6 +7,7 @@ Workflow > Export (API) and pick that .json in the app's settings.
 import copy
 import io
 import json
+import os
 import random
 import time
 import uuid
@@ -43,7 +44,7 @@ class ComfyClient:
                 wf = json.load(f)
             if "nodes" in wf and "links" in wf:
                 raise RuntimeError("That workflow is the normal UI format. In ComfyUI use Workflow > Export (API).")
-            if "{{PROMPT}}" not in json.dumps(wf):
+            if "{{PROMPT}}" not in json.dumps(wf) and "{{IMAGE}}" not in json.dumps(wf):
                 raise RuntimeError("Put {{PROMPT}} in your workflow's positive prompt text before exporting.")
             self._wf = wf
         return self._wf
@@ -62,10 +63,8 @@ class ComfyClient:
                     obj = obj.replace(k, str(v))
         return obj
 
-    def generate(self, scene_prompt, seed=None, cancel=None):
-        seed = seed if seed is not None else random.randint(1, 2 ** 31)
-        wf = self._fill(copy.deepcopy(self.workflow()), {
-            "{{PROMPT}}": self.style_prefix + scene_prompt, "{{NEGATIVE}}": self.negative, "{{SEED}}": seed})
+    def _run(self, wf, cancel=None):
+        """Queue a filled workflow and wait; returns the list of output files."""
         cid = str(uuid.uuid4())
         r = requests.post(self.url + "/prompt", json={"prompt": wf, "client_id": cid}, timeout=30)
         if r.status_code != 200:
@@ -81,17 +80,75 @@ class ComfyClient:
                 entry = h[pid]
                 status = entry.get("status", {})
                 if status.get("status_str") == "error":
-                    raise RuntimeError("ComfyUI reported an error running the workflow")
+                    msgs = [m for m in status.get("messages", []) if m and m[0] == "execution_error"]
+                    detail = msgs[0][1].get("exception_message", "") if msgs else ""
+                    raise RuntimeError("ComfyUI reported an error running the workflow. " + detail[:300])
+                files = []
                 for node_out in entry.get("outputs", {}).values():
-                    for im in node_out.get("images", []):
-                        q = {"filename": im["filename"], "subfolder": im.get("subfolder", ""),
-                             "type": im.get("type", "output")}
-                        data = requests.get(self.url + "/view", params=q, timeout=60).content
-                        return Image.open(io.BytesIO(data)).convert("RGB")
+                    for key in ("videos", "gifs", "images", "animated"):
+                        for it in node_out.get(key, []) or []:
+                            if isinstance(it, dict) and it.get("filename"):
+                                files.append(it)
+                if files:
+                    return files
                 if status.get("completed"):
-                    raise RuntimeError("Workflow finished but produced no image output (add a Save Image node)")
+                    raise RuntimeError("Workflow finished but produced no output (add a Save node)")
             time.sleep(1.0)
         raise RuntimeError("ComfyUI timed out")
+
+    def _download(self, it):
+        q = {"filename": it["filename"], "subfolder": it.get("subfolder", ""), "type": it.get("type", "output")}
+        return requests.get(self.url + "/view", params=q, timeout=300).content
+
+    def upload_image(self, path):
+        with open(path, "rb") as f:
+            r = requests.post(self.url + "/upload/image", files={"image": (os.path.basename(path), f, "image/png")},
+                              data={"overwrite": "true"}, timeout=60)
+        r.raise_for_status()
+        j = r.json()
+        return (j.get("subfolder") + "/" if j.get("subfolder") else "") + j["name"]
+
+    def generate(self, scene_prompt, seed=None, cancel=None):
+        seed = seed if seed is not None else random.randint(1, 2 ** 31)
+        wf = self._fill(copy.deepcopy(self.workflow()), {
+            "{{PROMPT}}": self.style_prefix + scene_prompt, "{{NEGATIVE}}": self.negative, "{{SEED}}": seed})
+        files = self._run(wf, cancel)
+        img = next((f for f in files if f["filename"].lower().endswith((".png", ".jpg", ".jpeg", ".webp"))),
+                   files[0])
+        return Image.open(io.BytesIO(self._download(img))).convert("RGB")
+
+    def generate_video(self, prompt, image_path, out_path, seed=None, cancel=None):
+        """Image-to-video (e.g. Wan 2.2 I2V). The workflow needs {{IMAGE}} as the Load Image file name."""
+        wf = self.workflow()
+        if "{{IMAGE}}" not in json.dumps(wf):
+            raise RuntimeError("The video workflow needs {{IMAGE}} typed as the Load Image file name.")
+        name = self.upload_image(image_path)
+        seed = seed if seed is not None else random.randint(1, 2 ** 31)
+        wf = self._fill(copy.deepcopy(wf), {"{{PROMPT}}": prompt, "{{NEGATIVE}}": self.negative or NEGATIVE,
+                                            "{{SEED}}": seed, "{{IMAGE}}": name})
+        files = self._run(wf, cancel)
+        vids = [f for f in files if f["filename"].lower().endswith((".mp4", ".webm", ".mov", ".gif", ".webp"))]
+        if not vids:
+            raise RuntimeError("The video workflow didn't output a video file (use Save Video / Video Combine).")
+        best = sorted(vids, key=lambda f: not f["filename"].lower().endswith((".mp4", ".webm", ".mov")))[0]
+        data = self._download(best)
+        ext = os.path.splitext(best["filename"])[1].lower()
+        if ext in (".mp4", ".webm", ".mov"):
+            tmp = out_path + ext
+            with open(tmp, "wb") as f:
+                f.write(data)
+            from .ffmpeg_util import ffmpeg_exe, run_quiet
+            run_quiet([ffmpeg_exe(), "-y", "-i", tmp, "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+                       "-pix_fmt", "yuv420p", out_path])
+            os.remove(tmp)
+        else:
+            tmp = out_path + ext
+            with open(tmp, "wb") as f:
+                f.write(data)
+            from .ffmpeg_util import ffmpeg_exe, run_quiet
+            run_quiet([ffmpeg_exe(), "-y", "-i", tmp, "-c:v", "libx264", "-pix_fmt", "yuv420p", out_path])
+            os.remove(tmp)
+        return out_path
 
 
 def scene_to_prompt(slide):

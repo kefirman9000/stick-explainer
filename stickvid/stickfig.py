@@ -147,9 +147,16 @@ def _dir(angle):
 
 
 # ---------------------------------------------------------------- figure
-def figure_geometry(pose_name, x, ground_y, H, facing="right"):
-    """Return joint positions for a figure whose feet touch ground_y."""
-    p = POSES[resolve_pose(pose_name)]
+def figure_geometry(pose_name, x, ground_y, H, facing="right", alt=False):
+    """Return joint positions for a figure whose feet touch ground_y.
+    alt=True gives a slightly different gesture of the same pose (used to animate talking)."""
+    p = dict(POSES[resolve_pose(pose_name)])
+    if alt and not p.get("lying") and not p.get("chair"):
+        fu, fl = p["front_arm"]
+        bu, bl = p["back_arm"]
+        p["front_arm"] = (fu + 9, fl + 16)
+        p["back_arm"] = (bu - 5, bl - 9)
+        p["head_tilt"] = p.get("head_tilt", 0) + 4
     s = 1 if facing != "left" else -1
     head_r = 0.095 * H
     torso, ua, la, ul, ll = 0.30 * H, 0.15 * H, 0.14 * H, 0.19 * H, 0.18 * H
@@ -192,14 +199,18 @@ def figure_geometry(pose_name, x, ground_y, H, facing="right"):
     return out
 
 
-def draw_face(pen, cx, cy, r, expr, s):
+def draw_face(pen, cx, cy, r, expr, s, talking=False, blink=False):
     ox = r * 0.22 * s
     ex, ey = r * 0.36, -r * 0.12
     er = max(2, r * 0.085)
     c = pen.color
     w = max(2, pen.w * 0.6)
     # eyes
-    if expr == "laugh":
+    if blink:
+        for k in (-1, 1):
+            pen.line([(cx + ox + k * ex - er * 1.5, cy + ey), (cx + ox + k * ex + er * 1.5, cy + ey)], width=w,
+                     wob=False)
+    elif expr == "laugh":
         for k in (-1, 1):
             pen.arc(cx + ox + k * ex, cy + ey + er, er * 1.6, er * 1.4, 200, 340, width=w)
     elif expr == "wink":
@@ -228,7 +239,11 @@ def draw_face(pen, cx, cy, r, expr, s):
     # mouth
     my = cy + r * 0.38
     mx = cx + ox
-    if expr in ("happy", "wink"):
+    if talking:
+        big = 1.3 if expr in ("laugh", "surprised") else 1.0
+        rx, ry = r * 0.2 * big, r * 0.15 * big
+        pen.d.ellipse([mx - rx, my - ry * 0.6, mx + rx, my + ry * 1.2], fill=c)
+    elif expr in ("happy", "wink"):
         pen.arc(mx, my - r * 0.18, r * 0.36, r * 0.22, 20, 160, width=w)
     elif expr == "laugh":
         pts = [(mx + math.cos(math.radians(a)) * r * 0.38, my - r * 0.12 + math.sin(math.radians(a)) * r * 0.3)
@@ -261,10 +276,14 @@ def draw_chair(pen, g, ground_y, accent_light):
     pen.line([(back_x, seat_y), (back_x, seat_y - 0.3 * H)])
 
 
-def draw_figure(pen, pose, x, ground_y, H, facing="right", expression=None, color=None, accent_light="#ffe1d6"):
-    g = figure_geometry(pose, x, ground_y, H, facing)
-    if color:
-        pen = Pen(pen.d, pen.w, color=color, wobble=pen.wobble, seed=pen.rng.randint(0, 9999), bg=pen.bg)
+def draw_figure(pen, pose, x, ground_y, H, facing="right", expression=None, color=None, accent_light="#ffe1d6",
+                talking=False, blink=False, alt=False, seed=None):
+    """Draws one figure. Pass a fixed seed so animation frames of the same slide only differ where they should."""
+    g = figure_geometry(pose, x, ground_y, H, facing, alt=alt)
+    if seed is None:
+        seed = pen.rng.randint(0, 99999)
+    face_pen = Pen(pen.d, pen.w, color=color or pen.color, wobble=pen.wobble, seed=seed + 1, bg=pen.bg)
+    pen = Pen(pen.d, pen.w, color=color or pen.color, wobble=pen.wobble, seed=seed, bg=pen.bg)
     if g["_chair"]:
         draw_chair(pen, g, ground_y, accent_light)
     expr = resolve_expr(expression, g["_pose"])
@@ -277,7 +296,7 @@ def draw_figure(pen, pose, x, ground_y, H, facing="right", expression=None, colo
     hx, hy = g["head"]
     r = g["_head_r"]
     pen.circle(hx, hy, r, fill=pen.bg)
-    draw_face(pen, hx, hy, r, expr, g["_facing"])
+    draw_face(face_pen, hx, hy, r, expr, g["_facing"], talking=talking, blink=blink)
     return g
 
 

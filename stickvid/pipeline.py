@@ -12,6 +12,7 @@ import time
 from .ffmpeg_util import ffmpeg_exe, run_quiet, nvenc_available
 from .slide import render_slide, scene_hash, THEMES
 from .tts import make_tts, wav_duration, style as voice_style
+from . import animate, sfx
 
 DEFAULTS = {
     "width": 1920, "height": 1080, "fps": 30, "theme": "Paper", "font": "Hand (Segoe Print)", "accent": "",
@@ -23,6 +24,13 @@ DEFAULTS = {
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
     "music_path": "", "music_volume": 0.10, "burn_subtitles": False,
     "comfy_url": "http://127.0.0.1:8188", "comfy_workflow": "",
+    "animate": True,             # blink, lip movement, gestures
+    "sfx": "subtle",             # off | subtle | more
+    "make_thumbnail": True, "make_shorts": True, "shorts_count": 3,
+    "wan_mode": "off",           # off | ticked | sections  (ComfyUI image-to-video clips)
+    "wan_workflow": "", "wan_max": 6,
+    "free_vram": True,           # unload Ollama's model before voices/ComfyUI run
+    "ollama_url": "http://localhost:11434",
 }
 
 
@@ -79,16 +87,33 @@ def render_slide_image(slide, settings, path, comfy=None, cancel=None):
         from .comfy import scene_to_prompt
         bg = comfy.generate(scene_to_prompt(slide), seed=int(_h(slide.get("narration"))[:7], 16), cancel=cancel)
     render_slide(slide, style, out_path=path, background=bg)
-    return path
+    return path, bg is not None
 
 
-def encode_segment(img, wav, out, dur, settings, encoder):
+def venc_args(encoder, still=False):
+    if encoder == "nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", "-b:v", "0"]
+    return ["-c:v", "libx264", "-preset", "veryfast", *(["-tune", "stillimage"] if still else []), "-crf", "21"]
+
+
+def encode_segment(img, wav, out, dur, settings, encoder, concat=None, clip=None):
+    """One slide -> one clip. Video comes from a still image, an animation list (concat), or a video clip."""
     fps = settings["fps"]
     bg = THEMES.get(settings["theme"], THEMES["Paper"])["bg"].lstrip("#")
     fade = float(settings.get("fade", 0))
     W, H = settings["width"], settings["height"]
-    frames = int(round(dur * fps))
-    if settings.get("slow_zoom"):
+    zoom = settings.get("slow_zoom")
+    zp = (f"scale={W * 2}:{H * 2},zoompan=z='min(1+0.0004*on,1.08)':x='iw/2-(iw/zoom/2)':"
+          f"y='ih/2-(ih/zoom/2)':d=1:s={W}x{H}:fps={fps}")
+    if clip:
+        vin = ["-stream_loop", "-1", "-i", clip]
+        vf = (f"fps={fps},scale={W}:{H}:force_original_aspect_ratio=decrease,"
+              f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=0x{bg}")
+    elif concat:
+        vin = ["-f", "concat", "-safe", "0", "-i", concat]
+        vf = f"fps={fps}," + (zp if zoom else f"scale={W}:{H}")
+    elif zoom:
+        frames = int(round(dur * fps))
         vin = ["-i", img]
         vf = (f"scale={W * 2}:{H * 2},zoompan=z='min(zoom+0.0004,1.08)':x='iw/2-(iw/zoom/2)':"
               f"y='ih/2-(ih/zoom/2)':d={frames}:s={W}x{H}:fps={fps}")
@@ -98,15 +123,24 @@ def encode_segment(img, wav, out, dur, settings, encoder):
     if fade > 0:
         vf += f",fade=t=in:st=0:d={fade}:c=0x{bg}"
     vf += ",format=yuv420p"
-    if encoder == "nvenc":
-        venc = ["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", "-b:v", "0"]
-    else:
-        venc = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "stillimage", "-crf", "21"]
-    cmd = [ffmpeg_exe(), "-y", "-hide_banner", *vin, "-i", wav, "-vf", vf, "-af", "apad",
-           "-t", f"{dur:.3f}", "-r", str(fps), *venc, "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-           out]
+    cmd = [ffmpeg_exe(), "-y", "-hide_banner", *vin, "-i", wav, "-map", "0:v", "-map", "1:a", "-vf", vf,
+           "-af", "apad", "-t", f"{dur:.3f}", "-r", str(fps), *venc_args(encoder, still=not (clip or concat)),
+           "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", out]
     run_quiet(cmd)
     return out
+
+
+def free_ollama_vram(url, log=print):
+    try:
+        import requests
+        ps = requests.get(url.rstrip("/") + "/api/ps", timeout=3).json().get("models", [])
+        for m in ps:
+            requests.post(url.rstrip("/") + "/api/generate", json={"model": m["name"], "keep_alive": 0},
+                          timeout=10)
+        if ps:
+            log("Freed the GPU memory Ollama was using")
+    except Exception:
+        pass
 
 
 def render_project(project, settings, out_dir, log=print, progress=None, cancel=None, only_images=False):
@@ -116,7 +150,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     n = len(slides)
     if not n:
         raise ValueError("Project has no slides")
-    for sub in ("slides", "audio", "segments"):
+    for sub in ("slides", "audio", "segments", "frames"):
         os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
     with open(os.path.join(out_dir, "project.json"), "w", encoding="utf-8") as f:
         json.dump(project, f, indent=2, ensure_ascii=False)
@@ -129,26 +163,62 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         if progress:
             progress(w0 + (w1 - w0) * (i / max(1, total)), f"{stage} {i}/{total}")
 
+    if s.get("free_vram"):
+        free_ollama_vram(s.get("ollama_url", "http://localhost:11434"), log)
+
     comfy = None
-    if s["image_mode"] in ("comfy", "mixed"):
+    if s["image_mode"] in ("comfy", "mixed") or s.get("wan_mode", "off") != "off":
         from .comfy import ComfyClient
         comfy = ComfyClient(s["comfy_url"], s["comfy_workflow"])
-        comfy.ping()
+        try:
+            comfy.ping()
+        except Exception:
+            raise RuntimeError(f"ComfyUI isn't running at {s['comfy_url']}. Press Start next to ComfyUI "
+                               "in the toolbar, or switch pictures back to 'Drawn stick figures'.")
 
     # 1. images
     t0 = time.time()
-    imgs = []
+    style = style_from(s)
+    imgs, generated = [], []
     for i, sl in enumerate(slides):
         check()
-        key = scene_hash(sl, style_from(s)) + ("c" if comfy else "")
+        uses_comfy = s["image_mode"] == "comfy" or (s["image_mode"] == "mixed" and sl.get("visual") == "comfy")
+        key = scene_hash(sl, style) + ("c" if uses_comfy else "")
         p = os.path.join(out_dir, "slides", f"{i + 1:04d}_{key}.png")
         if not os.path.isfile(p):
-            render_slide_image(sl, s, p, comfy, cancel)
+            render_slide_image(sl, s, p, comfy if uses_comfy else None, cancel)
         imgs.append(p)
-        prog("Drawing slides", i + 1, n, 0.0, 0.15)
+        generated.append(uses_comfy)
+        prog("Drawing slides", i + 1, n, 0.0, 0.1)
     log(f"Slides ready ({n}) in {time.time() - t0:.0f}s")
     if only_images:
         return {"images": imgs}
+
+    # 1b. optional image-to-video clips (Wan 2.2 etc. through ComfyUI)
+    clips = [None] * n
+    wan_mode = s.get("wan_mode", "off")
+    if wan_mode != "off":
+        if not s.get("wan_workflow"):
+            raise RuntimeError("Pick your ComfyUI image-to-video workflow (Look tab) or turn video clips off.")
+        if wan_mode == "ticked":
+            want = [i for i, sl in enumerate(slides) if sl.get("clip")]
+        else:
+            want = [i for i in range(n) if i == 0 or slides[i].get("section") != slides[i - 1].get("section")]
+        want = want[:int(s.get("wan_max", 6))]
+        if want:
+            from .comfy import ComfyClient, scene_to_prompt
+            wan = ComfyClient(s["comfy_url"], s["wan_workflow"], style_prefix="", negative="")
+            os.makedirs(os.path.join(out_dir, "clips"), exist_ok=True)
+            for k, i in enumerate(want, 1):
+                check()
+                p = os.path.join(out_dir, "clips", f"{i + 1:04d}_{_h(imgs[i], s['wan_workflow'])}.mp4")
+                if not os.path.isfile(p):
+                    log(f"Animating slide {i + 1} with ComfyUI ({k}/{len(want)})…")
+                    prompt = ("gentle hand-drawn cartoon animation, the stick figures move and gesture, "
+                              "camera still, " + scene_to_prompt(slides[i]))
+                    wan.generate_video(prompt, imgs[i], p, seed=int(_h(imgs[i])[:7], 16), cancel=cancel)
+                clips[i] = p
+                prog("Animating with ComfyUI", k, len(want), 0.1, 0.25)
 
     # 2. narration (one voice per speaker: 1st speaker = voice, 2nd = voice2, 3rd = voice3)
     t0 = time.time()
@@ -161,7 +231,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         return voices[min(i, 2)]
 
     engines = {}
-    wavs, durs = [], []
+    voice_wavs, wavs, durs, leads = [], [], [], []
     pause = float(s["pause_after"]) * voice_style(s["voice_style"])["pause"]
     common = [s["voice_style"], s["tts_speed"], s.get("clone_sample", ""), s.get("openai_style")]
     for i, sl in enumerate(slides):
@@ -174,53 +244,80 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             tmp = p + ".part.wav"
             engines[vid].synth(sl["narration"], tmp)
             os.replace(tmp, p)
+        voice_wavs.append(p)
+        fx = sfx.pick_effect(sl, slides[i - 1] if i else None, s.get("sfx", "off"))
+        lead = 0.0
+        if fx:
+            fp = p[:-4] + f"_{fx}.wav"
+            if not os.path.isfile(fp):
+                sfx.add_effect(p, fp, fx)
+            lead = 0.18 if fx == "whoosh" else 0.0
+            p = fp
         wavs.append(p)
+        leads.append(lead)
         # a shorter beat between lines of a conversation, the full pause when a slide ends a speaker's turn
         nxt = slides[i + 1] if i + 1 < n else None
         same = nxt is not None and nxt.get("speaker") == sl.get("speaker")
         durs.append(wav_duration(p) + (pause if (same or len(speakers) < 2) else pause * 0.6))
-        prog("Recording narration", i + 1, n, 0.15, 0.55)
+        prog("Recording narration", i + 1, n, 0.25, 0.55)
+    engines.clear()
     log(f"Narration ready: {fmt_ts(sum(durs))} total ({time.time() - t0:.0f}s)")
 
     # 3. segments
     encoder = s["encoder"]
     if encoder == "auto":
         encoder = "nvenc" if nvenc_available() else "x264"
-    log(f"Encoding with {'NVIDIA NVENC' if encoder == 'nvenc' else 'x264 (CPU)'}")
+    log(f"Encoding with {'NVIDIA NVENC' if encoder == 'nvenc' else 'x264 (CPU)'}"
+        + (", animated figures" if s.get("animate") else ""))
     t0 = time.time()
     segs = []
     vkey = [s["fps"], s["fade"], s["slow_zoom"], encoder, s["width"], s["height"], s["theme"]]
-    for i in range(n):
+    for i, sl in enumerate(slides):
         check()
-        p = os.path.join(out_dir, "segments", f"{i + 1:04d}_{_h(imgs[i], wavs[i], durs[i], vkey)}.mp4")
+        concat = None
+        akey = "still"
+        if clips[i]:
+            akey = "clip:" + clips[i]
+        elif s.get("animate") and not generated[i] and animate.can_animate(sl):
+            tl = animate.slide_timeline(sl, voice_wavs[i], max(0.2, durs[i] - leads[i]), seed=i * 13 + 7)
+            if leads[i]:
+                tl = [((False, False, False), leads[i])] + tl
+            akey = _h(tl, imgs[i])
+        p = os.path.join(out_dir, "segments", f"{i + 1:04d}_{_h(imgs[i], wavs[i], durs[i], vkey, akey)}.mp4")
         if not os.path.isfile(p):
-            encode_segment(imgs[i], wavs[i], p + ".part.mp4", durs[i], s, encoder)
+            if akey not in ("still",) and not clips[i]:
+                key = os.path.basename(imgs[i])[:-4]
+                text = animate.build_frames(sl, style, os.path.join(out_dir, "frames"), key, tl)
+                concat = os.path.join(out_dir, "frames", f"{i + 1:04d}.txt")
+                with open(concat, "w", encoding="utf-8") as f:
+                    f.write(text)
+            encode_segment(imgs[i], wavs[i], p + ".part.mp4", durs[i], s, encoder, concat=concat, clip=clips[i])
             os.replace(p + ".part.mp4", p)
         segs.append(p)
-        prog("Encoding clips", i + 1, n, 0.55, 0.9)
+        prog("Animating and encoding", i + 1, n, 0.55, 0.88)
     log(f"Clips encoded in {time.time() - t0:.0f}s")
 
     # 4. subtitles, chapters, description
-    srt, t, k = [], 0.0, 1
+    entries, t = [], 0.0
     chapters, last_sec = [], None
-    for sl, d, w in zip(slides, durs, wavs):
+    for sl, d, lead in zip(slides, durs, leads):
         sec = sl.get("section") or ""
         if sec and sec != last_sec:
             chapters.append((t, sec))
             last_sec = sec
-        speech = max(0.5, d - pause)
+        speech = max(0.5, d - pause - lead)
         chunks = subtitle_chunks(sl["narration"])
         total_chars = sum(len(c) for c in chunks) or 1
-        ct = t
+        ct = t + lead
         for c in chunks:
             cd = speech * len(c) / total_chars
-            srt.append(f"{k}\n{fmt_ts(ct, True)} --> {fmt_ts(ct + cd, True)}\n{c}\n")
+            entries.append((ct, ct + cd, c))
             ct += cd
-            k += 1
         t += d
     total = t
     with open(os.path.join(out_dir, "subtitles.srt"), "w", encoding="utf-8") as f:
-        f.write("\n".join(srt))
+        f.write("\n".join(f"{k}\n{fmt_ts(a, True)} --> {fmt_ts(b, True)}\n{c}\n"
+                          for k, (a, b, c) in enumerate(entries, 1)))
     chap_lines = []
     if chapters and chapters[0][0] > 0.01:
         chapters.insert(0, (0.0, "Intro"))
@@ -243,6 +340,12 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     final_name = slugify(project.get("title")) + ".mp4"
     final = os.path.join(out_dir, final_name)
     music = s.get("music_path") or ""
+    if music.startswith("builtin:"):
+        track = music.split(":", 1)[1]
+        music = os.path.join(out_dir, f"music_{track}.wav")
+        if not os.path.isfile(music) or wav_duration(music) < total:
+            log("Making background music…")
+            sfx.make_music(track, total + 2, music)
     burn = bool(s.get("burn_subtitles"))
     norm = bool(s.get("normalize_audio"))
     if not music and not burn and not norm:
@@ -256,7 +359,8 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             cmd += ["-stream_loop", "-1", "-i", os.path.abspath(music)]
             vol = float(s["music_volume"])
             fo = max(0.0, total - 3)
-            fc.append(f"[1:a]volume={vol},afade=t=in:d=2,afade=t=out:st={fo:.2f}:d=3[m];"
+            fc.append(f"[1:a]aformat=channel_layouts=stereo:sample_rates=48000,volume={vol},afade=t=in:d=2,"
+                      f"afade=t=out:st={fo:.2f}:d=3[m];"
                       f"[0:a][m]amix=inputs=2:duration=first:dropout_transition=0:normalize=0{loud}[a]")
             amap = ["-map", "[a]"]
         elif norm:
@@ -270,8 +374,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
                       f"PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=3,Outline=2,Shadow=0,"
                       f"MarginV=28'[v]")
             vmap = ["-map", "[v]"]
-            venc = (["-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23", "-b:v", "0"] if encoder == "nvenc"
-                    else ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21"])
+            venc = venc_args(encoder)
         else:
             vmap = ["-map", "0:v"]
             venc = ["-c:v", "copy"]
@@ -280,8 +383,21 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         cmd += vmap + amap + venc + ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", final_name]
         run_quiet(cmd, cwd=out_dir)
         os.remove(body)
+    log(f"Finished: {final}  ({fmt_ts(total)})")
+    result = {"video": final, "duration": total, "srt": os.path.join(out_dir, "subtitles.srt"),
+              "description": os.path.join(out_dir, "youtube_description.txt"), "folder": out_dir}
+
+    # 6. extras
+    if s.get("make_thumbnail"):
+        from .thumbnail import make_thumbnail
+        result["thumbnail"] = make_thumbnail(project, style, os.path.join(out_dir, "thumbnail.png"))
+        log("Thumbnail made")
+    if s.get("make_shorts") and total > 30:
+        check()
+        from .shorts import make_shorts
+        log("Cutting Shorts…")
+        result["shorts"] = make_shorts(project, slides, segs, durs, entries, s, out_dir, encoder, log,
+                                       int(s.get("shorts_count", 3)))
     if progress:
         progress(1.0, "Done")
-    log(f"Finished: {final}  ({fmt_ts(total)})")
-    return {"video": final, "duration": total, "srt": os.path.join(out_dir, "subtitles.srt"),
-            "description": os.path.join(out_dir, "youtube_description.txt")}
+    return result

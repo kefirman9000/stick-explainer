@@ -38,7 +38,29 @@ KOKORO_VOICES = [
     ("bf_alice", "Alice", "en-GB", "Female"), ("bf_lily", "Lily", "en-GB", "Female"),
     ("bm_george", "George", "en-GB", "Male"), ("bm_fable", "Fable", "en-GB", "Male"),
     ("bm_lewis", "Lewis", "en-GB", "Male"), ("bm_daniel", "Daniel", "en-GB", "Male"),
+    ("ef_dora", "Dora", "es", "Female"), ("em_alex", "Alex", "es", "Male"),
+    ("ff_siwis", "Siwis", "fr-fr", "Female"), ("if_sara", "Sara", "it", "Female"),
+    ("im_nicola", "Nicola", "it", "Male"), ("pf_dora", "Dora", "pt-br", "Female"),
+    ("pm_alex", "Alex", "pt-br", "Male"), ("hf_alpha", "Alpha", "hi", "Female"), ("hm_omega", "Omega", "hi", "Male"),
 ]
+KOKORO_LANG = {v[0]: v[2].lower() for v in KOKORO_VOICES}
+# Language -> (first host voice, second host voice). Kokoro where it has the language, else Piper.
+LANGUAGE_VOICES = {
+    "English": ("kokoro:af_heart", "kokoro:am_michael"),
+    "Spanish": ("kokoro:ef_dora", "kokoro:em_alex"),
+    "French": ("kokoro:ff_siwis", "piper:vits-piper-fr_FR-siwis-medium"),
+    "Italian": ("kokoro:if_sara", "kokoro:im_nicola"),
+    "Portuguese": ("kokoro:pf_dora", "kokoro:pm_alex"),
+    "Hindi": ("kokoro:hf_alpha", "kokoro:hm_omega"),
+    "German": ("piper:vits-piper-de_DE-thorsten-medium", "piper:vits-piper-de_DE-thorsten-medium"),
+    "Dutch": ("piper:vits-piper-nl_BE-nathalie-medium", "piper:vits-piper-nl_BE-nathalie-medium"),
+    "Polish": ("piper:vits-piper-pl_PL-gosia-medium", "piper:vits-piper-pl_PL-darkman-medium"),
+    "Russian": ("piper:vits-piper-ru_RU-irina-medium", "piper:vits-piper-ru_RU-dmitri-medium"),
+    "Czech": ("piper:vits-piper-cs_CZ-jirka-medium", "piper:vits-piper-cs_CZ-jirka-medium"),
+    "Swedish": ("piper:vits-piper-sv_SE-nst-medium", "piper:vits-piper-sv_SE-nst-medium"),
+    "Turkish": ("piper:vits-piper-tr_TR-dfki-medium", "piper:vits-piper-tr_TR-dfki-medium"),
+    "Chinese": ("piper:vits-piper-zh_CN-huayan-medium", "piper:vits-piper-zh_CN-huayan-medium"),
+}
 KOKORO_BEST = {"af_heart", "af_bella", "af_nicole", "bf_emma"}
 KOKORO_BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
 KOKORO_FILES = ("kokoro-v1.0.onnx", "voices-v1.0.bin")
@@ -108,7 +130,8 @@ def style(name):
 
 
 def lang_label(code):
-    return {"en-US": "English (US)", "en-GB": "English (UK)"}.get(code, code)
+    return {"en-US": "English (US)", "en-GB": "English (UK)", "es": "Spanish", "fr-fr": "French",
+            "it": "Italian", "pt-br": "Portuguese (BR)", "hi": "Hindi"}.get(code, code)
 
 
 def local_voice_choices():
@@ -256,7 +279,7 @@ class KokoroTTS:
     def synth(self, text, out_path):
         if self.k is None:
             self._load()
-        lang = "en-gb" if self.voice.startswith("b") else "en-us"
+        lang = KOKORO_LANG.get(self.voice, "en-gb" if self.voice.startswith("b") else "en-us")
         parts, rate = [], 24000
         for s in sentences(clean_for_speech(text)):
             samples, rate = self.k.create(s, voice=self.voice, speed=float(self.speed), lang=lang)

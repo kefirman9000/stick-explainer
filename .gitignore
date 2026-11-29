@@ -10,3 +10,6 @@ music/*
 fonts/*
 !fonts/README.txt
 crash.log
+youtube_token.json
+client_secret*.json
+batch.json
