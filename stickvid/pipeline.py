@@ -34,7 +34,7 @@ DEFAULTS = {
     "wiki_images": True,          # pictures from the topic's Wikipedia article (free for monetized videos only)
     "wiki_images_every": 2,       # at most one slide in N gets one
     "photo_allow_sa": False,      # also allow CC BY-SA pictures (off: public domain, CC0, CC BY only)
-    "credits_on_screen": True,    # picture credits in the corner of the video while the picture is shown
+    "credits_on_screen": True,    # each picture's credit in the corner of the photo itself
     "open_question": False, "no_filler": True,   # start with a question; drop "stay tuned" lines
     "emphasis": True, "analogies": True, "recap": True, "kinetic": True,
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
