@@ -21,6 +21,7 @@ DEFAULTS = {
     "voice": "kokoro:af_heart", "voice2": "kokoro:am_michael", "voice3": "kokoro:bf_emma",
     "voice_style": "natural", "tts_speed": 1.0, "device": "auto",
     "cloud": {}, "openai_style": "", "clone_sample": "", "normalize_audio": True,
+    "smart_reading": True,       # narrator-style numbers/dates/abbreviations + punctuation pauses (Shelf Reader rules)
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
     "music_path": "", "music_volume": 0.10, "burn_subtitles": False,
     "comfy_url": "http://127.0.0.1:8188", "comfy_workflow": "",
@@ -315,7 +316,8 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     from .tts import apply_pronunciations
     pron = s.get("pronunciations") or {}
     pause = float(s["pause_after"]) * voice_style(s["voice_style"])["pause"]
-    common = [s["voice_style"], s["tts_speed"], s.get("clone_sample", ""), s.get("openai_style"), pron]
+    common = [s["voice_style"], s["tts_speed"], s.get("clone_sample", ""), s.get("openai_style"), pron,
+              ("read2" if s.get("smart_reading", True) else "plain")]
     for i, sl in enumerate(slides):
         check()
         vid = voice_for(sl)

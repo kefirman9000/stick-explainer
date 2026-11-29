@@ -319,10 +319,16 @@ class App(tk.Tk):
         "Heart — woman, American": "kokoro:af_heart", "Michael — man, American": "kokoro:am_michael",
         "Emma — woman, British": "kokoro:bf_emma", "George — man, British": "kokoro:bm_george",
         "Bella — woman, American": "kokoro:af_bella", "Fenrir — man, American": "kokoro:am_fenrir",
+        "Nicole — woman, American (soft)": "kokoro:af_nicole", "Puck — man, American (playful)": "kokoro:am_puck",
+        "Lily — woman, British": "kokoro:bf_lily", "Fable — man, British (storyteller)": "kokoro:bm_fable",
+        "Aoede — woman, American": "kokoro:af_aoede", "Adam — man, American (deep)": "kokoro:am_adam",
     }
     EASY_PARTNER = {"kokoro:af_heart": "kokoro:am_michael", "kokoro:am_michael": "kokoro:af_heart",
                     "kokoro:bf_emma": "kokoro:bm_george", "kokoro:bm_george": "kokoro:bf_emma",
-                    "kokoro:af_bella": "kokoro:am_fenrir", "kokoro:am_fenrir": "kokoro:af_bella"}
+                    "kokoro:af_bella": "kokoro:am_fenrir", "kokoro:am_fenrir": "kokoro:af_bella",
+                    "kokoro:af_nicole": "kokoro:am_puck", "kokoro:am_puck": "kokoro:af_nicole",
+                    "kokoro:bf_lily": "kokoro:bm_fable", "kokoro:bm_fable": "kokoro:bf_lily",
+                    "kokoro:af_aoede": "kokoro:am_adam", "kokoro:am_adam": "kokoro:af_aoede"}
 
     def _build_easy_tab(self):
         f = ttk.Frame(self.nb, padding=(28, 22))
@@ -1154,43 +1160,63 @@ class App(tk.Tk):
         self.tab_voice = f
         v = ttk.LabelFrame(f, text="Narrator", padding=10)
         v.pack(fill="x")
+        fr = ttk.Frame(v)
+        fr.grid(row=0, column=1, sticky="w", padx=6, pady=(0, 4))
+        ttk.Label(v, text="Show voices").grid(row=0, column=0, sticky="w")
+        self.voice_filter = tk.StringVar(value=self.s.get("voice_filter", "All"))
+        vf = ttk.Combobox(fr, textvariable=self.voice_filter, state="readonly", width=22,
+                          values=["All", "English (US)", "English (UK)", "Women", "Men", "Other languages",
+                                  "Premium & cloned"])
+        vf.pack(side="left")
+        vf.bind("<<ComboboxSelected>>", lambda e: self.rebuild_voice_list())
+        self.voice_count = tk.StringVar()
+        ttk.Label(fr, textvariable=self.voice_count, foreground=theme.MUTED).pack(side="left", padx=10)
         self.voice_labels = [tk.StringVar(), tk.StringVar(), tk.StringVar()]
         self.voice_boxes = []
         for k, txt in enumerate(["Host 1 / narrator voice", "Host 2 voice", "Host 3 voice"]):
-            ttk.Label(v, text=txt).grid(row=k, column=0, sticky="w")
-            box = ttk.Combobox(v, textvariable=self.voice_labels[k], width=60, state="readonly")
-            box.grid(row=k, column=1, sticky="w", padx=6, pady=3)
-            ttk.Button(v, text="▶ Hear it", command=lambda k=k: self.hear_voice(k)).grid(row=k, column=2,
+            ttk.Label(v, text=txt).grid(row=k + 1, column=0, sticky="w")
+            box = ttk.Combobox(v, textvariable=self.voice_labels[k], width=60, state="readonly", height=20)
+            box.grid(row=k + 1, column=1, sticky="w", padx=6, pady=3)
+            ttk.Button(v, text="▶ Hear it", command=lambda k=k: self.hear_voice(k)).grid(row=k + 1, column=2,
                                                                                         padx=4)
             self.voice_boxes.append(box)
         self.voice_label = self.voice_labels[0]
         ttk.Label(v, text="Hosts 2 and 3 only speak in two- and three-host videos (or in your own "
                           "'Name: line' scripts, in order of who speaks first).", foreground=theme.MUTED).grid(
-            row=3, column=1, sticky="w", padx=6)
-        ttk.Label(v, text="Style").grid(row=4, column=0, sticky="w")
+            row=4, column=1, sticky="w", padx=6)
+        ttk.Label(v, text="Style").grid(row=5, column=0, sticky="w")
         self.style_var = tk.StringVar()
         self.style_names = {k: d["name"] for k, d in tts.STYLES.items()}
         self.style_box = ttk.Combobox(v, textvariable=self.style_var, values=list(self.style_names.values()),
                                       state="readonly", width=30)
-        self.style_box.grid(row=4, column=1, sticky="w", padx=6, pady=4)
+        self.style_box.grid(row=5, column=1, sticky="w", padx=6, pady=4)
         self.style_var.set(self.style_names.get(self.s.get("voice_style", "natural"), "Natural"))
-        ttk.Label(v, text="Speed").grid(row=5, column=0, sticky="w")
+        ttk.Label(v, text="Speed").grid(row=6, column=0, sticky="w")
         self.speed_var = tk.DoubleVar(value=float(self.s.get("tts_speed", 1.0)))
         sp = ttk.Frame(v)
-        sp.grid(row=5, column=1, sticky="w", padx=6)
+        sp.grid(row=6, column=1, sticky="w", padx=6)
         ttk.Scale(sp, from_=0.75, to=1.5, variable=self.speed_var, length=240).pack(side="left")
         self.speed_lbl = ttk.Label(sp, text="")
         self.speed_lbl.pack(side="left", padx=6)
         self.speed_var.trace_add("write", lambda *a: self.speed_lbl.configure(text=f"{self.speed_var.get():.2f}×"))
         self.speed_lbl.configure(text=f"{self.speed_var.get():.2f}×")
-        ttk.Label(v, text="Pause between slides (s)").grid(row=6, column=0, sticky="w")
+        ttk.Label(v, text="Pause between slides (s)").grid(row=7, column=0, sticky="w")
         self.pause_var = tk.DoubleVar(value=float(self.s.get("pause_after", 0.45)))
         ttk.Spinbox(v, from_=0, to=3, increment=0.05, textvariable=self.pause_var, width=6).grid(
-            row=6, column=1, sticky="w", padx=6, pady=4)
-        ttk.Label(v, text="Run voices on").grid(row=7, column=0, sticky="w")
+            row=7, column=1, sticky="w", padx=6, pady=4)
+        ttk.Label(v, text="Run voices on").grid(row=8, column=0, sticky="w")
         self.device_var = tk.StringVar(value=self.s.get("device", "auto"))
         ttk.Combobox(v, textvariable=self.device_var, values=["auto", "cuda", "cpu"], state="readonly",
-                     width=8).grid(row=7, column=1, sticky="w", padx=6, pady=4)
+                     width=8).grid(row=8, column=1, sticky="w", padx=6, pady=4)
+
+        ttk.Label(v, text="Reading").grid(row=9, column=0, sticky="w")
+        rd = ttk.Frame(v)
+        rd.grid(row=9, column=1, columnspan=2, sticky="w", padx=6, pady=4)
+        self.smart_var = tk.BooleanVar(value=self.s.get("smart_reading", True))
+        ttk.Checkbutton(rd, text="Read like a narrator: says numbers, dates, money and abbreviations naturally, "
+                                 "and pauses at ; : — … ( )", variable=self.smart_var).pack(side="left")
+        ttk.Button(rd, text="Show what it'll say", style="Small.TButton", command=self.show_reading).pack(
+            side="left", padx=8)
 
         c = ttk.LabelFrame(f, text="Clone a voice (free, on this PC — run install_voice_clone.bat once)",
                            padding=10)
@@ -1244,21 +1270,78 @@ class App(tk.Tk):
         for pid in tts.CLOUD:
             choices += [tuple(x) for x in self.cloud_voices.get(pid, [])]
         self.voice_map = {label: vid for vid, label in choices}
-        labels = [label for _, label in choices]
+        flt = self.voice_filter.get() if hasattr(self, "voice_filter") else "All"
+
+        def keep(vid, label):
+            if flt == "All" or vid == "silent":
+                return True
+            if flt == "English (US)":
+                return "English (US)" in label
+            if flt == "English (UK)":
+                return "English (UK)" in label
+            low = label.lower()
+            if flt == "Women":
+                return "female" in low
+            if flt == "Men":
+                return "· male" in low or " male ·" in low
+            if flt == "Other languages":
+                return vid.split(":")[0] in ("kokoro", "piper") and "English" not in label
+            if flt == "Premium & cloned":
+                return vid.split(":")[0] in tuple(tts.CLOUD) + ("clone",)
+            return True
+        labels = [label for vid, label in choices if keep(vid, label)]
+        if hasattr(self, "voice_count"):
+            self.voice_count.set(f"{len(labels) - 1} voices" + ("" if flt == "All" else f" of {len(choices) - 1}"))
         for k, key, dflt in [(0, "voice", "kokoro:af_heart"), (1, "voice2", "kokoro:am_michael"),
                              (2, "voice3", "kokoro:bf_emma")]:
-            self.voice_boxes[k]["values"] = labels
+            cur_label = self.voice_labels[k].get()
+            vals = labels + ([cur_label] if cur_label in self.voice_map and cur_label not in labels else [])
+            self.voice_boxes[k]["values"] = vals
+            if cur_label in self.voice_map:
+                continue
             cur = self.s.get(key) or dflt
             label = next((l for l, v in self.voice_map.items() if v == cur), None)
             if label is None and cur.startswith("clone:"):
                 label = next((l for l, v in self.voice_map.items() if v.startswith("clone:")), None)
             self.voice_labels[k].set(label or next(l for l, v in self.voice_map.items() if v == dflt))
 
+    def show_reading(self):
+        """Shows the current slide's narration (or a sample) the way the voice will actually say it."""
+        from stickvid import speechtext
+        self._collect_settings()
+        text = ""
+        if self.project and self.project.get("slides"):
+            i = self.sel if self.sel is not None else 0
+            text = self.project["slides"][min(i, len(self.project["slides"]) - 1)].get("narration", "")
+        if not text.strip():
+            text = ("In 1969, Apollo XI landed after a $25.4 billion program; Dr. Armstrong's first words came at "
+                    "10:56 pm. By the 1970s, about 600 million people (20% of the world) had seen it… on TV!")
+        lang = tts.voice_lang(self.s.get("voice", ""), self.s)
+        text = tts.apply_pronunciations(text, self.s.get("pronunciations") or {})
+        plan = tts.reading_plan(text, lang, self.s.get("smart_reading", True),
+                                tts.style(self.s.get("voice_style"))["pause"], float(self.s.get("tts_speed", 1.0)))
+        win = tk.Toplevel(self)
+        win.title("What the voice will say")
+        win.geometry(self._scaled(760, 460))
+        ttk.Label(win, text="Each line is spoken separately; the number is the pause after it.",
+                  style="Sub.TLabel").pack(anchor="w", padx=12, pady=(12, 4))
+        box = tk.Text(win, wrap="word", font=(theme.FAMILY, 11))
+        box.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        for t, gap in plan:
+            box.insert("end", f"{gap:4.2f}s   ", "gap")
+            box.insert("end", t + "\n")
+        box.tag_configure("gap", foreground=theme.MUTED, font=(theme.MONO, 10))
+        box.configure(state="disabled")
+        if not self.s.get("smart_reading", True):
+            ttk.Label(win, text="Narrator reading is off, so text is read as written.", foreground=theme.MUTED).pack(
+                anchor="w", padx=12, pady=(0, 10))
+
     def pick_clone(self):
         p = filedialog.askopenfilename(filetypes=[("Audio", "*.wav *.mp3 *.flac"), ("All", "*.*")])
         if p:
             self.clone_var.set(p)
             self.s["voice"] = "clone:" + p
+            self.voice_labels[0].set("")
             self.rebuild_voice_list()
 
     def load_cloud_voices(self, pid):
@@ -1969,6 +2052,8 @@ class App(tk.Tk):
             s["voice_style"] = inv.get(self.style_var.get(), "natural")
             s["tts_speed"] = round(float(self.speed_var.get()), 2)
             s["pause_after"] = float(self.pause_var.get())
+            s["smart_reading"] = bool(self.smart_var.get())
+            s["voice_filter"] = self.voice_filter.get()
             s["device"] = self.device_var.get()
             s["clone_sample"] = self.clone_var.get()
             s["openai_style"] = self.openai_style.get().strip()

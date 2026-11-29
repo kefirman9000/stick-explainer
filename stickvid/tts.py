@@ -14,12 +14,14 @@ Every engine writes a 16-bit mono WAV.
 import os
 import re
 import tarfile
+import urllib.error
 import urllib.request
 import wave
 
 import numpy as np
 import requests
 
+from . import speechtext
 from .ffmpeg_util import ffmpeg_exe, run_quiet
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -38,10 +40,14 @@ KOKORO_VOICES = [
     ("bf_alice", "Alice", "en-GB", "Female"), ("bf_lily", "Lily", "en-GB", "Female"),
     ("bm_george", "George", "en-GB", "Male"), ("bm_fable", "Fable", "en-GB", "Male"),
     ("bm_lewis", "Lewis", "en-GB", "Male"), ("bm_daniel", "Daniel", "en-GB", "Male"),
+    ("af_jessica", "Jessica", "en-US", "Female"), ("af_river", "River", "en-US", "Female"),
+    ("am_adam", "Adam", "en-US", "Male"), ("am_onyx", "Onyx", "en-US", "Male"), ("am_santa", "Santa", "en-US", "Male"),
     ("ef_dora", "Dora", "es", "Female"), ("em_alex", "Alex", "es", "Male"),
     ("ff_siwis", "Siwis", "fr-fr", "Female"), ("if_sara", "Sara", "it", "Female"),
     ("im_nicola", "Nicola", "it", "Male"), ("pf_dora", "Dora", "pt-br", "Female"),
     ("pm_alex", "Alex", "pt-br", "Male"), ("hf_alpha", "Alpha", "hi", "Female"), ("hm_omega", "Omega", "hi", "Male"),
+    ("hf_beta", "Beta", "hi", "Female"), ("hm_psi", "Psi", "hi", "Male"),
+    ("em_santa", "Santa", "es", "Male"), ("pm_santa", "Santa", "pt-br", "Male"),
 ]
 KOKORO_LANG = {v[0]: v[2].lower() for v in KOKORO_VOICES}
 # Language -> (first host voice, second host voice). Kokoro where it has the language, else Piper.
@@ -60,6 +66,8 @@ LANGUAGE_VOICES = {
     "Swedish": ("piper:vits-piper-sv_SE-nst-medium", "piper:vits-piper-sv_SE-nst-medium"),
     "Turkish": ("piper:vits-piper-tr_TR-dfki-medium", "piper:vits-piper-tr_TR-dfki-medium"),
     "Chinese": ("piper:vits-piper-zh_CN-huayan-medium", "piper:vits-piper-zh_CN-huayan-medium"),
+    "Danish": ("piper:vits-piper-da_DK-talesyntese-medium", "piper:vits-piper-da_DK-talesyntese-medium"),
+    "Norwegian": ("piper:vits-piper-no_NO-talesyntese-medium", "piper:vits-piper-no_NO-talesyntese-medium"),
 }
 KOKORO_BEST = {"af_heart", "af_bella", "af_nicole", "bf_emma"}
 KOKORO_BASE = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/"
@@ -74,6 +82,15 @@ PIPER_VOICES = [
     ("vits-piper-en_US-joe-medium", "Joe · English (US) · Male", "en_US-joe-medium.onnx"),
     ("vits-piper-en_GB-alan-medium", "Alan · English (UK) · Male", "en_GB-alan-medium.onnx"),
     ("vits-piper-en_GB-jenny_dioco-medium", "Jenny · English (UK) · Female", "en_GB-jenny_dioco-medium.onnx"),
+    ("vits-piper-en_US-kristin-medium", "Kristin · English (US) · Female", "en_US-kristin-medium.onnx"),
+    ("vits-piper-en_US-hfc_female-medium", "HFC Female · English (US) · Female", "en_US-hfc_female-medium.onnx"),
+    ("vits-piper-en_US-hfc_male-medium", "HFC Male · English (US) · Male", "en_US-hfc_male-medium.onnx"),
+    ("vits-piper-en_US-norman-medium", "Norman · English (US) · Male", "en_US-norman-medium.onnx"),
+    ("vits-piper-en_US-john-medium", "John · English (US) · Male", "en_US-john-medium.onnx"),
+    ("vits-piper-en_US-bryce-medium", "Bryce · English (US) · Male", "en_US-bryce-medium.onnx"),
+    ("vits-piper-en_GB-alba-medium", "Alba · English (UK) · Female", "en_GB-alba-medium.onnx"),
+    ("vits-piper-en_GB-northern_english_male-medium", "Northern English · English (UK) · Male",
+     "en_GB-northern_english_male-medium.onnx"),
     ("vits-piper-de_DE-thorsten-medium", "Thorsten · German · Male", "de_DE-thorsten-medium.onnx"),
     ("vits-piper-es_ES-davefx-medium", "Davefx · Spanish · Male", "es_ES-davefx-medium.onnx"),
     ("vits-piper-fr_FR-siwis-medium", "Siwis · French · Female", "fr_FR-siwis-medium.onnx"),
@@ -87,6 +104,9 @@ PIPER_VOICES = [
     ("vits-piper-sv_SE-nst-medium", "NST · Swedish", "sv_SE-nst-medium.onnx"),
     ("vits-piper-tr_TR-dfki-medium", "DFKI · Turkish", "tr_TR-dfki-medium.onnx"),
     ("vits-piper-zh_CN-huayan-medium", "Huayan · Chinese · Female", "zh_CN-huayan-medium.onnx"),
+    ("vits-piper-pl_PL-darkman-medium", "Darkman · Polish · Male", "pl_PL-darkman-medium.onnx"),
+    ("vits-piper-da_DK-talesyntese-medium", "Talesyntese · Danish · Male", "da_DK-talesyntese-medium.onnx"),
+    ("vits-piper-no_NO-talesyntese-medium", "Talesyntese · Norwegian · Male", "no_NO-talesyntese-medium.onnx"),
 ]
 OPENAI_VOICES = ["alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova", "onyx", "sage",
                  "shimmer", "verse"]
@@ -119,6 +139,12 @@ STYLES = {
     "calm": dict(name="Calm / relaxing", speed=0.92, pause=1.35,
                  openai="Narrate softly and soothingly: unhurried, warm and gentle, with relaxed pauses.",
                  el=(0.75, 0.05), azure="narration-relaxed"),
+    "suspense": dict(name="Suspense / mystery", speed=0.95, pause=1.4,
+                     openai="Narrate like a gripping mystery or true-crime host: low, intimate and tense, slowing "
+                            "down and pausing before each reveal.", el=(0.55, 0.35), azure="narration-professional"),
+    "kids": dict(name="Children's / simple", speed=0.93, pause=1.25,
+                 openai="Narrate for curious children: bright, warm and playful, very clear, with gentle "
+                        "excitement and a smile in the voice.", el=(0.45, 0.4), azure="cheerful"),
     "dramatic": dict(name="Dramatic", speed=0.97, pause=1.3,
                      openai="Narrate like a dramatic storyteller: rich and resonant, with bold emotion and "
                             "weighty pauses before reveals.", el=(0.3, 0.55), azure="narration-professional"),
@@ -132,6 +158,24 @@ def style(name):
 def lang_label(code):
     return {"en-US": "English (US)", "en-GB": "English (UK)", "es": "Spanish", "fr-fr": "French",
             "it": "Italian", "pt-br": "Portuguese (BR)", "hi": "Hindi"}.get(code, code)
+
+
+LANG_CODES = {"English": "en", "Spanish": "es", "French": "fr", "Italian": "it", "Portuguese": "pt", "Hindi": "hi",
+              "German": "de", "Dutch": "nl", "Polish": "pl", "Russian": "ru", "Czech": "cs", "Swedish": "sv",
+              "Turkish": "tr", "Chinese": "zh", "Danish": "da", "Norwegian": "no"}
+
+
+def voice_lang(vid, settings=None):
+    """Language code a voice speaks ("en", "es", …) — decides which reading rules apply."""
+    kind, _, rest = (vid or "").partition(":")
+    if kind == "kokoro":
+        return KOKORO_LANG.get(rest, "en")[:2]
+    if kind == "piper":
+        m = re.match(r"vits-piper-([a-z]{2})_", rest)
+        return m.group(1) if m else "en"
+    if kind in ("azure", "google"):
+        return rest[:2].lower() or "en"
+    return LANG_CODES.get((settings or {}).get("language", "English"), "en")
 
 
 def local_voice_choices():
@@ -179,9 +223,29 @@ def cloud_voice_choices(settings, provider, timeout=15):
 
 # ---------------------------------------------------------------- utils
 def clean_for_speech(text):
-    t = re.sub(r"[*_#`>\[\]]", "", text)
-    t = t.replace("&", " and ").replace("—", ", ").replace("–", ", ")
+    t = speechtext.clean(text).replace("&", " and ")
     return re.sub(r"\s+", " ", t).strip()
+
+
+def reading_plan(text, lang, smart=True, pause_k=1.0, speed=1.0, max_chars=300):
+    """[(text, pause seconds after)] — narrator-style text with pauses that follow the punctuation (Shelf Reader's
+    rules). smart=False: the old plain sentence split with an even short gap."""
+    if smart:
+        return speechtext.plan(text, lang, pause_k=pause_k, speed=speed, max_chars=max_chars)
+    return [(x, 0.1) for x in sentences(clean_for_speech(text), max_chars)]
+
+
+def _render(plan, gen, out_path, default_rate):
+    """gen(text) -> (float samples, rate). Joins every piece with its pause."""
+    parts, rate = [], default_rate
+    for text, gap in plan:
+        a, rate = gen(text)
+        parts.append(np.asarray(a, dtype=np.float32).flatten())
+        parts.append(np.zeros(int(rate * max(0.0, gap)), dtype=np.float32))
+    if not parts:
+        parts = [np.zeros(int(rate * 0.3), dtype=np.float32)]
+    write_wav(out_path, np.concatenate(parts), rate)
+    return out_path
 
 
 def apply_pronunciations(text, table):
@@ -273,8 +337,9 @@ def _onnx_providers(device):
 
 # ---------------------------------------------------------------- engines
 class KokoroTTS:
-    def __init__(self, voice, speed, device="auto", log=print):
+    def __init__(self, voice, speed, device="auto", log=print, smart=True, pause_k=1.0):
         self.voice, self.speed, self.device, self.log = voice, speed, device, log
+        self.smart, self.pause_k = smart, pause_k
         self.k = None
 
     def _load(self):
@@ -300,12 +365,9 @@ class KokoroTTS:
         if self.k is None:
             self._load()
         lang = KOKORO_LANG.get(self.voice, "en-gb" if self.voice.startswith("b") else "en-us")
-        parts, rate = [], 24000
-        for s in sentences(clean_for_speech(text)):
-            samples, rate = self.k.create(s, voice=self.voice, speed=float(self.speed), lang=lang)
-            parts += [np.asarray(samples, dtype=np.float32), np.zeros(int(rate * 0.09), dtype=np.float32)]
-        write_wav(out_path, np.concatenate(parts), rate)
-        return out_path
+        plan = reading_plan(text, lang[:2], self.smart, self.pause_k, self.speed)
+        return _render(plan, lambda t: self.k.create(t, voice=self.voice, speed=float(self.speed), lang=lang),
+                       out_path, 24000)
 
 
 def piper_installed(mid):
@@ -313,8 +375,9 @@ def piper_installed(mid):
 
 
 class PiperTTS:
-    def __init__(self, model_id, speed, log=print):
+    def __init__(self, model_id, speed, log=print, smart=True, pause_k=1.0):
         self.mid, self.speed, self.log = model_id, speed, log
+        self.smart, self.pause_k = smart, pause_k
         self.tts = None
 
     def _load(self):
@@ -326,7 +389,11 @@ class PiperTTS:
         d = os.path.join(root, self.mid)
         if not piper_installed(self.mid):
             arc = os.path.join(root, self.mid + ".tar.bz2")
-            _download(PIPER_BASE + self.mid + ".tar.bz2", arc, self.log, "Piper voice " + self.mid)
+            try:
+                _download(PIPER_BASE + self.mid + ".tar.bz2", arc, self.log, "Piper voice " + self.mid)
+            except urllib.error.HTTPError as e:
+                raise RuntimeError(f"The Piper voice '{self.mid}' couldn't be downloaded (error {e.code}). "
+                                   "Pick another voice in the Voice tab.") from e
             with tarfile.open(arc) as t:
                 for m in t.getmembers():  # refuse odd paths
                     if m.name.startswith(("/", "..")) or ".." in m.name.split("/"):
@@ -344,13 +411,12 @@ class PiperTTS:
     def synth(self, text, out_path):
         if self.tts is None:
             self._load()
-        parts, rate = [], 22050
-        for s in sentences(clean_for_speech(text)):
-            a = self.tts.generate(s, sid=0, speed=float(self.speed))
-            rate = a.sample_rate
-            parts += [np.asarray(a.samples, dtype=np.float32), np.zeros(int(rate * 0.12), dtype=np.float32)]
-        write_wav(out_path, np.concatenate(parts), rate)
-        return out_path
+        plan = reading_plan(text, voice_lang("piper:" + self.mid), self.smart, self.pause_k, self.speed)
+
+        def gen(t):
+            a = self.tts.generate(t, sid=0, speed=float(self.speed))
+            return a.samples, a.sample_rate
+        return _render(plan, gen, out_path, 22050)
 
 
 class CloudTTS:
@@ -358,6 +424,8 @@ class CloudTTS:
         self.p, self.voice, self.speed, self.st, self.log = provider, voice, float(speed), style(style_key), log
         self.c = (settings.get("cloud") or {}).get(provider) or {}
         self.openai_extra = settings.get("openai_style", "")
+        self.smart = settings.get("smart_reading", True)
+        self.lang = voice_lang(f"{provider}:{voice}", settings)
         if not all(self.c.get(k) for k in CLOUD[provider]["needs"]):
             raise RuntimeError(f"Add your {CLOUD[provider]['name']} key in the Voice tab first.")
 
@@ -370,7 +438,7 @@ class CloudTTS:
         return r
 
     def synth(self, text, out_path):
-        text = clean_for_speech(text)
+        text = speechtext.normalize(text, self.lang) if self.smart else clean_for_speech(text)
         sp = self.speed
         if self.p == "openai":
             r = self._post("https://api.openai.com/v1/audio/speech",
@@ -420,8 +488,9 @@ class CloudTTS:
 class ChatterboxTTS:
     """Clone any voice from a short, clean sample (10-20 s WAV/MP3)."""
 
-    def __init__(self, sample, style_key, device="auto", log=print):
-        self.sample, self.log = sample, log
+    def __init__(self, sample, style_key, device="auto", log=print, smart=True, lang="en"):
+        self.sample, self.log, self.smart, self.lang = sample, log, smart, lang
+        self.pause_k = style(style_key)["pause"]
         stab, sty = style(style_key)["el"]
         self.exaggeration = 0.35 + sty * 0.6
         self.cfg = 0.3 + stab * 0.4
@@ -441,13 +510,9 @@ class ChatterboxTTS:
         kw = dict(exaggeration=self.exaggeration, cfg_weight=self.cfg)
         if self.sample and os.path.isfile(self.sample):
             kw["audio_prompt_path"] = self.sample
-        parts = []
-        for s in sentences(clean_for_speech(text), 280):
-            wav = self.model.generate(s, **kw)
-            parts += [wav.squeeze().detach().cpu().numpy().astype(np.float32),
-                      np.zeros(int(self.model.sr * 0.12), dtype=np.float32)]
-        write_wav(out_path, np.concatenate(parts), self.model.sr)
-        return out_path
+        plan = reading_plan(text, self.lang, self.smart, self.pause_k, 1.0, 280)
+        return _render(plan, lambda t: (self.model.generate(t, **kw).squeeze().detach().cpu().numpy(), self.model.sr),
+                       out_path, self.model.sr)
 
 
 class SilentTTS:
@@ -463,15 +528,17 @@ def make_tts(settings, log=print):
     vid = settings.get("voice") or "kokoro:af_heart"
     st = settings.get("voice_style", "natural")
     speed = float(settings.get("tts_speed", 1.0)) * style(st)["speed"]
+    smart, pk = settings.get("smart_reading", True), style(st)["pause"]
     kind, _, rest = vid.partition(":")
     if kind == "kokoro":
-        return KokoroTTS(rest or "af_heart", speed, settings.get("device", "auto"), log)
+        return KokoroTTS(rest or "af_heart", speed, settings.get("device", "auto"), log, smart, pk)
     if kind == "piper":
-        return PiperTTS(rest, speed, log)
+        return PiperTTS(rest, speed, log, smart, pk)
     if kind in CLOUD:
         return CloudTTS(kind, rest, speed, st, settings, log)
     if kind == "clone":
-        return ChatterboxTTS(rest or settings.get("clone_sample", ""), st, settings.get("device", "auto"), log)
+        return ChatterboxTTS(rest or settings.get("clone_sample", ""), st, settings.get("device", "auto"), log,
+                             smart, voice_lang(vid, settings))
     return SilentTTS(speed)
 
 
