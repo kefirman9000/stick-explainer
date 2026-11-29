@@ -713,6 +713,8 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
             "speakers": speakers, "outline": outline["sections"], "slides": slides, "language": language,
             "thumbnail_text": outline.get("thumbnail_text", ""), "tags": outline.get("tags", []),
             "title_options": outline.get("title_options", []), "thumbnail_options": outline.get("thumbnail_options", [])}
+    if source and source.get("url"):
+        proj["source"] = {"title": source.get("title", ""), "url": source["url"]}
     if yt_meta:
         from .describe import meta
         log("Writing the YouTube description (hook, what you'll learn, hashtags, tags)…")

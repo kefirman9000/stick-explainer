@@ -121,9 +121,6 @@ def find(query):
 
 
 # ---------------------------------------------------------------- SVG path -> polylines
-_TOK = re.compile(r"[MmLlHhVvCcSsQqTtAaZz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
-
-
 def _arc(x0, y0, rx, ry, phi, large, sweep, x1, y1, steps=None):
     if rx == 0 or ry == 0:
         return [(x1, y1)]
@@ -166,98 +163,128 @@ def _bez(p0, p1, p2, p3, n=10):
             for t in (k / n for k in range(1, n + 1))]
 
 
+class _Scanner:
+    """Reads SVG path data, including the packed forms ("a1 1 0 01-1-1", ".5.5", "1e-3")."""
+    NUM = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
+
+    def __init__(self, d):
+        self.d, self.i = d, 0
+
+    def _skip(self):
+        while self.i < len(self.d) and self.d[self.i] in " ,\t\r\n":
+            self.i += 1
+
+    def at_command(self):
+        self._skip()
+        return self.i < len(self.d) and self.d[self.i].isalpha()
+
+    def done(self):
+        self._skip()
+        return self.i >= len(self.d)
+
+    def command(self):
+        self._skip()
+        c = self.d[self.i]
+        self.i += 1
+        return c
+
+    def number(self):
+        self._skip()
+        m = self.NUM.match(self.d, self.i)
+        if not m:
+            raise ValueError(f"number expected at {self.i}")
+        self.i = m.end()
+        return float(m.group(0))
+
+    def flag(self):
+        self._skip()
+        if self.i < len(self.d) and self.d[self.i] in "01":
+            self.i += 1
+            return int(self.d[self.i - 1])
+        raise ValueError(f"arc flag expected at {self.i}")
+
+
 def path_polys(d):
     """SVG path data -> [(points, closed)]."""
-    toks = _TOK.findall(d)
-    out, cur, closed = [], [], False
+    sc = _Scanner(d)
+    out, cur = [], []
     x = y = sx = sy = 0.0
     lc = lq = None  # last control points for S/T
-    i, cmd = 0, None
+    cmd = None
 
-    def num():
-        nonlocal i
-        v = float(toks[i])
-        i += 1
-        return v
-
-    def flush():
+    def flush(closed=False):
         nonlocal cur
         if len(cur) > 1:
             out.append((cur, closed))
         cur = []
-    while i < len(toks):
-        if re.match(r"[A-Za-z]", toks[i]):
-            cmd = toks[i]
-            i += 1
+    while not sc.done():
+        if sc.at_command():
+            cmd = sc.command()
             if cmd in "Zz":
                 if cur:
                     cur.append((sx, sy))
-                closed = True
-                flush()
-                closed = False
+                flush(True)
                 x, y = sx, sy
                 continue
-        if cmd is None:
-            break
+        elif cmd is None or cmd in "Zz":
+            raise ValueError("path data without a command")
         rel = cmd.islower()
         c = cmd.upper()
         ox, oy = (x, y) if rel else (0.0, 0.0)
         if c == "M":
             flush()
-            x, y = ox + num(), oy + num()
+            x, y = ox + sc.number(), oy + sc.number()
             sx, sy = x, y
             cur = [(x, y)]
-            cmd = "l" if rel else "L"
+            cmd = "l" if rel else "L"  # more pairs after M are line-tos
             lc = lq = None
         elif c == "L":
-            x, y = ox + num(), oy + num()
+            x, y = ox + sc.number(), oy + sc.number()
             cur.append((x, y))
             lc = lq = None
         elif c == "H":
-            x = ox + num()
+            x = ox + sc.number()
             cur.append((x, y))
             lc = lq = None
         elif c == "V":
-            y = oy + num()
+            y = oy + sc.number()
             cur.append((x, y))
             lc = lq = None
-        elif c == "C":
-            p1 = (ox + num(), oy + num())
-            p2 = (ox + num(), oy + num())
-            p3 = (ox + num(), oy + num())
+        elif c in "CS":
+            if c == "C":
+                p1 = (ox + sc.number(), oy + sc.number())
+            else:
+                p1 = (2 * x - lc[0], 2 * y - lc[1]) if lc else (x, y)
+            p2 = (ox + sc.number(), oy + sc.number())
+            p3 = (ox + sc.number(), oy + sc.number())
+            if not cur:
+                cur = [(x, y)]
             cur += _bez((x, y), p1, p2, p3)
             lc, lq = p2, None
             x, y = p3
-        elif c == "S":
-            p1 = (2 * x - lc[0], 2 * y - lc[1]) if lc else (x, y)
-            p2 = (ox + num(), oy + num())
-            p3 = (ox + num(), oy + num())
-            cur += _bez((x, y), p1, p2, p3)
-            lc, lq = p2, None
-            x, y = p3
-        elif c == "Q":
-            q1 = (ox + num(), oy + num())
-            p3 = (ox + num(), oy + num())
-            cur += _bez((x, y), (x + 2 / 3 * (q1[0] - x), y + 2 / 3 * (q1[1] - y)),
-                        (p3[0] + 2 / 3 * (q1[0] - p3[0]), p3[1] + 2 / 3 * (q1[1] - p3[1])), p3)
-            lq, lc = q1, None
-            x, y = p3
-        elif c == "T":
-            q1 = (2 * x - lq[0], 2 * y - lq[1]) if lq else (x, y)
-            p3 = (ox + num(), oy + num())
+        elif c in "QT":
+            if c == "Q":
+                q1 = (ox + sc.number(), oy + sc.number())
+            else:
+                q1 = (2 * x - lq[0], 2 * y - lq[1]) if lq else (x, y)
+            p3 = (ox + sc.number(), oy + sc.number())
+            if not cur:
+                cur = [(x, y)]
             cur += _bez((x, y), (x + 2 / 3 * (q1[0] - x), y + 2 / 3 * (q1[1] - y)),
                         (p3[0] + 2 / 3 * (q1[0] - p3[0]), p3[1] + 2 / 3 * (q1[1] - p3[1])), p3)
             lq, lc = q1, None
             x, y = p3
         elif c == "A":
-            rx, ry, phi = num(), num(), num()
-            large, sweep = int(num()), int(num())
-            nx, ny = ox + num(), oy + num()
+            rx, ry, phi = sc.number(), sc.number(), sc.number()
+            large, sweep = sc.flag(), sc.flag()
+            nx, ny = ox + sc.number(), oy + sc.number()
+            if not cur:
+                cur = [(x, y)]
             cur += _arc(x, y, rx, ry, phi, large, sweep, nx, ny)
             x, y = nx, ny
             lc = lq = None
         else:
-            i += 1
+            raise ValueError(f"unknown path command {cmd}")
     flush()
     return out
 
@@ -305,7 +332,10 @@ def shapes(name):
 def draw(pen, name, x, y, size, ink=None, fill=None):
     """Draw icon `name` centred on (x, y), `size` pixels tall, with the hand-drawn pen.
     Closed shapes get `fill` (big ones only, so details stay crisp)."""
-    sh = shapes(name)
+    try:
+        sh = shapes(name)
+    except Exception:  # one odd icon must never stop a render
+        return False
     if not sh:
         return False
     k = size / 24.0

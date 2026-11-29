@@ -30,7 +30,10 @@ DEFAULTS = {
     "reveal_timing": "early",
     "desc_ai": True, "desc_hashtags": 3, "desc_learn": True, "desc_chapters": True, "desc_credits": True,
     "desc_footer": "", "desc_cta": "",
-    "queue_autostart": True, "suggest_related": True,    # early | spoken | all — when graphics appear on a slide
+    "queue_autostart": True, "suggest_related": True,
+    "wiki_images": True,          # pictures from the topic's Wikipedia article (free for monetized videos only)
+    "wiki_images_every": 2,       # at most one slide in N gets one
+    "photo_allow_sa": False,      # also allow CC BY-SA pictures (off: public domain, CC0, CC BY only)    # early | spoken | all — when graphics appear on a slide
     "open_question": False, "no_filler": True, "emphasis": True, "analogies": True, "recap": True,
     "kinetic": True,                   # start with a question; drop "stay tuned" lines
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
@@ -165,6 +168,40 @@ def camera_filter(W, H, dur, cam=None, slow=False):
         x, y = f"(iw-{Wd})/2", f"(ih-{Hd})/2"
     return (f"scale=w='trunc({Wd}*{z}/2)*2':h='trunc({Hd}*{z}/2)*2':eval=frame:flags=bicubic,"
             f"crop={Wd}:{Hd}:x='{x}':y='{y}',scale={W}:{H}:flags=lanczos")
+
+
+def add_article_pictures(project, slides, s, out_dir, credits, log=print):
+    """Pictures from the Wikipedia article about the video (the source link, or the article found for the
+    topic), each on the slide that talks about it. Only Commons files that are free for monetized videos."""
+    from . import commons
+    src = (project.get("source") or {}).get("url") or ""
+    lang = {"English": "en", "Spanish": "es", "French": "fr", "Italian": "it", "Portuguese": "pt", "German": "de",
+            "Dutch": "nl", "Polish": "pl", "Russian": "ru", "Czech": "cs", "Swedish": "sv", "Turkish": "tr",
+            "Chinese": "zh", "Hindi": "hi", "Danish": "da", "Norwegian": "no"}.get(project.get("language") or "", "en")
+    title, lang = commons.find_article(src or project.get("topic") or project.get("title", ""), lang)
+    if not title:
+        return 0
+    try:
+        imgs = commons.article_images(title, lang)
+    except Exception as e:
+        log(f"  couldn't read the pictures of '{title}' on Wikipedia ({e.__class__.__name__})")
+        return 0
+    if not imgs:
+        log(f"  '{title}' on Wikipedia has no pictures that are free for monetized videos and fit the screen")
+        return 0
+    n = 0
+    for i, img in commons.assign(slides, imgs, max_share=int(s.get("wiki_images_every", 3))):
+        path = commons.download(img, os.path.join(out_dir, "photos"))
+        if not path:
+            continue
+        keep = [p for p in slides[i].get("props") or [] if p.get("_part") == 2]
+        slides[i]["props"] = [{"name": "photo", "query": img["file"], "_path": path, "_credit": img["credit"],
+                               "_auto": True}] + keep
+        credits.append(f"{img['file']}: {img['credit']} {img['page']}".strip())
+        n += 1
+    if n:
+        log(f"Added {n} picture(s) from the Wikipedia article '{title}'")
+    return n
 
 
 def encode_segment(img, wav, out, dur, settings, encoder, concat=None, clip=None, cam=None):
@@ -304,6 +341,8 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     if len(slides) < n_before:
         log(f"Combined {n_before - len(slides)} question-and-answer pair(s) into single slides")
     n = len(slides)
+    from . import commons
+    commons.ALLOW_SA = bool(s.get("photo_allow_sa", False))
     for sl in slides:
         if not s.get("real_pictures"):
             sl["props"] = [p for p in sl["props"] if p.get("name") != "photo"]
@@ -317,8 +356,17 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
                     p["_path"], p["_credit"] = path, credit
                     credits.append(f"{p['query']}: {credit} {page}".strip())
         sl["props"] = [p for p in sl["props"] if p.get("name") != "photo" or p.get("_path")]
+    if s.get("real_pictures") and s.get("wiki_images", True) and not project.get("own_script"):
+        check()
+        add_article_pictures(project, slides, s, out_dir, credits, log)
     if credits:
         log(f"Real pictures: {len(credits)} found on Wikimedia Commons")
+    with open(os.path.join(out_dir, "picture_licenses.txt"), "w", encoding="utf-8") as f:
+        f.write("Pictures in this video, all from Wikimedia Commons, all free for any use including monetized "
+                "videos\n(" + ("public domain, CC0, CC BY or CC BY-SA" if s.get("photo_allow_sa") else
+                                "public domain, CC0 or CC BY") + "; credit lines are in the YouTube description).\n"
+                "Files Commons marks with personality-rights or trademark warnings are never used.\n\n"
+                + ("\n".join(credits) if credits else "(no real pictures)") + "\n")
 
     # 1. images
     t0 = time.time()

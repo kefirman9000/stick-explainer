@@ -509,11 +509,14 @@ class App(tk.Tk):
         ttk.Combobox(g, textvariable=self.music_label, values=list(self.music_choices), width=30).grid(
             row=2, column=3, sticky="w")
         self.pics_on = tk.BooleanVar(value=self.s.get("real_pictures", True))
+        self.wiki_on = tk.BooleanVar(value=self.s.get("wiki_images", True))
         self.anim_on = tk.BooleanVar(value=self.s.get("animate", True))
         self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", True))
         chk = ttk.Frame(g)
         chk.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
         ttk.Checkbutton(chk, text="Real photos from Wikimedia", variable=self.pics_on).pack(side="left")
+        ttk.Checkbutton(chk, text="Pictures from the Wikipedia article", variable=self.wiki_on).pack(side="left",
+                                                                                               padx=(16, 0))
         ttk.Checkbutton(chk, text="Animated figures", variable=self.anim_on).pack(side="left", padx=(16, 0))
         ttk.Checkbutton(chk, text="Camera moves", variable=self.cam_on).pack(side="left", padx=(16, 0))
         ttk.Label(chk, text="   ·  everything else is on the other tabs", foreground=theme.MUTED).pack(side="left")
@@ -1980,6 +1983,21 @@ class App(tk.Tk):
             self.pics_on = tk.BooleanVar(value=self.s.get("real_pictures", True))
         ttk.Checkbutton(b, text="Mix in real pictures from Wikimedia Commons (maps, places, objects — free licenses, "
                                 "credits added to the description)", variable=self.pics_on).pack(anchor="w", pady=(6, 0))
+        if not hasattr(self, "wiki_on"):
+            self.wiki_on = tk.BooleanVar(value=self.s.get("wiki_images", True))
+        wr = ttk.Frame(b)
+        wr.pack(anchor="w", pady=(2, 0))
+        ttk.Checkbutton(wr, text="Also use pictures from the topic's Wikipedia article, on the slides they match — at "
+                                 "most one slide in", variable=self.wiki_on).pack(side="left")
+        self.wiki_every = tk.IntVar(value=int(self.s.get("wiki_images_every", 2)))
+        ttk.Spinbox(wr, from_=1, to=10, textvariable=self.wiki_every, width=3).pack(side="left", padx=4)
+        self.sa_on = tk.BooleanVar(value=self.s.get("photo_allow_sa", False))
+        ttk.Checkbutton(b, text="Also allow CC BY-SA (share-alike) pictures — more choice, but whether share-alike "
+                                "applies to a whole video is legally unclear. Off = only public domain, CC0 and CC BY.",
+                        variable=self.sa_on).pack(anchor="w", pady=(2, 0))
+        ttk.Label(b, text="Every picture is checked: free for monetized videos, no personality-rights or trademark "
+                          "warnings; each render saves picture_licenses.txt with the license of every picture.",
+                  foreground=theme.MUTED).pack(anchor="w")
         cf = ttk.Frame(b)
         cf.pack(fill="x", pady=(8, 0))
         ttk.Label(cf, text="ComfyUI URL").pack(side="left")
@@ -2784,6 +2802,12 @@ class App(tk.Tk):
             s["pronunciations"] = tts.parse_pronunciations(self.pron_box.get("1.0", "end"))
         if hasattr(self, "pics_on"):
             s["real_pictures"] = self.pics_on.get()
+            s["wiki_images"] = self.wiki_on.get()
+            s["photo_allow_sa"] = self.sa_on.get()
+            try:
+                s["wiki_images_every"] = max(1, int(self.wiki_every.get()))
+            except (tk.TclError, ValueError):
+                pass
         if hasattr(self, "easy_len"):
             s.update(auto_upload=self.auto_up.get(), minutes=int(self.easy_len.get().split()[0]))
         if hasattr(self, "music_label"):

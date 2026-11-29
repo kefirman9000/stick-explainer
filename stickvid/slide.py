@@ -481,6 +481,18 @@ def camera_focus(slide, style, target):
     return 0.5
 
 
+def _safe(fn, *a, **k):
+    """Draw one thing; if it fails, leave it off the slide instead of stopping the whole video."""
+    try:
+        return fn(*a, **k)
+    except Exception as e:  # noqa: BLE001
+        import sys
+        import traceback
+        print(f"Skipped a graphic ({getattr(fn, '__name__', fn)}): {e}", file=sys.stderr)
+        traceback.print_exc(limit=2, file=sys.stderr)
+        return None
+
+
 def render_slide(slide, style=None, out_path=None, seed=None, background=None, anim=None):
     """slide: dict with caption, section, figures[], props[]. style: dict of options.
     background: optional PIL image (e.g. from ComfyUI) used instead of drawn figures.
@@ -579,7 +591,7 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
         label = p.get("label") or ""
         if name in ("board", "whiteboard", "list"):
             hl = {h[2] for h in hidden if h[0] == "line" and h[1] == pi}
-            _board(pen, d, x, 600 * S, label, family, theme, S, W, hidden_lines=hl)
+            _safe(_board, pen, d, x, 600 * S, label, family, theme, S, W, hidden_lines=hl)
             continue
         if ("prop", pi) in hidden:
             continue
@@ -588,11 +600,11 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
         if name == "kinetic" and not style.get("kinetic", True):
             grow = 1.0  # moving text switched off: the whole line at once
         if diagrams.resolve(name):
-            diagrams.draw(pen, d, x, 590 * S, p, family, theme, S, W, wide=panel_wide, t=grow)
+            _safe(diagrams.draw, pen, d, x, 590 * S, p, family, theme, S, W, wide=panel_wide, t=grow)
             continue
         if name == "chart":
             from .charts import draw_chart
-            draw_chart(pen, d, x, 590 * S, p, family, theme, S, W, wide=panel_wide, t=grow)
+            _safe(draw_chart, pen, d, x, 590 * S, p, family, theme, S, W, wide=panel_wide, t=grow)
             continue
         if name == "logo":
             try:
@@ -604,20 +616,20 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
             continue
         if name == "photo":
             if p.get("_path"):
-                _photo(pen, d, img, x, 560 * S, p, family, theme, S, W)
+                _safe(_photo, pen, d, img, x, 560 * S, p, family, theme, S, W)
             elif style.get("preview"):
-                _sign(pen, d, x, 560 * S, "Real picture: " + str(p.get("query") or "?"), family, theme, S, W)
+                _safe(_sign, pen, d, x, 560 * S, "Real picture: " + str(p.get("query") or "?"), family, theme, S, W)
             continue
         if name in ("sign", "label"):
-            _sign(pen, d, x, 560 * S, label or caption, family, theme, S, W)
+            _safe(_sign, pen, d, x, 560 * S, label or caption, family, theme, S, W)
             continue
         if name in ("text", "number", "big_text", "stat"):
-            _sign(pen, d, x, 560 * S, label or "?", family, theme, S, W, big=True)
+            _safe(_sign, pen, d, x, 560 * S, label or "?", family, theme, S, W, big=True)
             continue
         key = resolve_any(name, style)
         size = float(p.get("size") or 1.0)
         if key is None:
-            _sign(pen, d, x, 560 * S, label or name.replace("_", " ").title(), family, theme, S, W)
+            _safe(_sign, pen, d, x, 560 * S, label or name.replace("_", " ").title(), family, theme, S, W)
             continue
         if key in GROUNDED:
             psz = 400 * S * size
@@ -628,7 +640,7 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
             cy = 590 * S
             br = psz * 0.68
             d.ellipse([x - br, cy - br, x + br, cy + br], fill=_mix(theme["bg"], theme["accent"], 0.13))
-        draw_any(pen, key, x, cy, psz, theme, font_fn)
+        _safe(draw_any, pen, key, x, cy, psz, theme, font_fn)
         if label or key.startswith("icon:"):
             label = label or name.replace("_", " ").replace("icon:", "").title()
             fl = get_font(38 * S, family, True)
@@ -666,7 +678,7 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
         holding = resolve_any(fg.get("holding"), style) if ("holding", i) not in hidden else None
         if holding:
             hand = g_now["front_hand"]
-            draw_any(pen, holding, hand[0] + s * 40 * S, hand[1] - 30 * S, 140 * S, theme, font_fn)
+            _safe(draw_any, pen, holding, hand[0] + s * 40 * S, hand[1] - 30 * S, 140 * S, theme, font_fn)
         above = resolve_any(fg.get("above"), style) if ("above", i) not in hidden else None
         say = (fg.get("say") or "").strip()
         think = (fg.get("think") or "").strip()
@@ -677,11 +689,11 @@ def render_slide(slide, style=None, out_path=None, seed=None, background=None, a
                 ax = hx - s * 120 * S
             else:
                 ax = hx
-            draw_any(pen, above, ax, ay, 170 * S, theme, font_fn)
+            _safe(draw_any, pen, above, ax, ay, 170 * S, theme, font_fn)
         if say:
-            _bubble(pen, d, say, hx, hy - r, s, W, family, theme, S)
+            _safe(_bubble, pen, d, say, hx, hy - r, s, W, family, theme, S)
         elif think:
-            _bubble(pen, d, think, hx, hy - r, s, W, family, theme, S, thought=True)
+            _safe(_bubble, pen, d, think, hx, hy - r, s, W, family, theme, S, thought=True)
 
     if slide.get("_endscreen"):
         _endscreen_boxes(d, theme, S, W)
