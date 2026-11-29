@@ -627,7 +627,7 @@ Return JSON: {{"slides": [ ... exactly {len(part)} slides in the same order ... 
 
 def generate_project(llm, topic, minutes=10, audience="curious adults", tone="friendly, clear, a little funny",
                      extra="", log=print, progress=None, cancel=None, source=None, fmt="narrator",
-                     speakers=("Narrator",), language="English", factcheck=True, photos=True, lessons="",
+                     speakers=("Narrator",), language="English", factcheck=True, photos=True, lessons="", fact_mode="fix",
                      review=None, verify_numbers=True, open_question=False, no_filler=True, analogies=True,
                      recap=True, yt_meta=True):
     speakers = [x for x in speakers if x] or ["Narrator"]
@@ -694,7 +694,7 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
         raise OllamaError("The AI writer didn't return any usable slides. Check that Ollama is running and the "
                           "model in the Script tab works (try 'Check my setup'), or pick a bigger model.")
     if factcheck:
-        fact_check(llm, slides, outline, source, log=log, cancel=cancel, language=language)
+        fact_check(llm, slides, outline, source, log=log, cancel=cancel, language=language, mode=fact_mode)
         if progress:
             progress(1.0)
     if verify_numbers:
@@ -748,10 +748,15 @@ def outline_from_text(text, old):
     return dict(old, sections=secs)
 
 
-def fact_check(llm, slides, outline, source=None, log=print, cancel=None, language=""):
-    """Second pass: fix lines that contradict the source (or, without a source, clear factual errors)."""
-    log("Fact-checking the script…")
-    fixed = 0
+def fact_check(llm, slides, outline, source=None, log=print, cancel=None, language="", mode="fix"):
+    """Second pass: lines that contradict the source (or, without a source, clear factual errors).
+    mode "fix": rewrite them; "flag": keep the wording and only mark them. Either way the slide gets
+    slide["_fact"] = {"status": "fixed"/"flagged", "problem", "was"/"suggest", "source"} so the storyboard and
+    fact_check.txt can show what was found."""
+    log("Fact-checking the script" + (" (flag only, wording kept)…" if mode == "flag" else "…"))
+    fixed = flagged = 0
+    for sl in slides:
+        sl.pop("_fact", None)
     by_sec = {}
     for i, sl in enumerate(slides):
         by_sec.setdefault(sl.get("section", ""), []).append(i)
@@ -788,14 +793,43 @@ Return JSON: {{"fixes": [{{"index": 0, "problem": "short reason", "fixed": "corr
                 continue
             if not (0 <= k < len(idxs)) or not new:
                 continue
-            old = slides[idxs[k]]["narration"]
-            if new == old or not (0.5 <= word_count(new) / max(1, word_count(old)) <= 1.7):
+            sl = slides[idxs[k]]
+            old = sl["narration"]
+            if new == old:
                 continue
-            slides[idxs[k]]["narration"] = new
-            fixed += 1
-            log(f"  fixed slide {idxs[k] + 1}: {str(fx.get('problem', ''))[:90]}")
-    log(f"Fact-check done: {fixed} line(s) corrected")
-    return fixed
+            problem = re.sub(r"\s+", " ", str(fx.get("problem") or "not supported by the source")).strip()[:160]
+            ok_len = 0.5 <= word_count(new) / max(1, word_count(old)) <= 1.7
+            against = "source" if source else "general knowledge"
+            if mode == "fix" and ok_len:
+                sl["narration"] = new
+                sl["_fact"] = {"status": "fixed", "problem": problem, "was": old, "source": against}
+                fixed += 1
+                log(f"  fixed slide {idxs[k] + 1}: {problem[:90]}")
+            else:
+                sl["_fact"] = {"status": "flagged", "problem": problem, "suggest": new, "source": against}
+                flagged += 1
+                log(f"  flagged slide {idxs[k] + 1}: {problem[:90]}")
+    log(f"Fact-check done: {fixed} line(s) corrected, {flagged} flagged for you to check")
+    return fixed + flagged
+
+
+def fact_report(project):
+    """Text of fact_check.txt: every slide the fact check changed or flagged."""
+    rows = []
+    for i, sl in enumerate(project.get("slides") or []):
+        f = sl.get("_fact")
+        if not isinstance(f, dict):
+            continue
+        if f.get("status") == "fixed":
+            rows.append(f"Slide {i + 1} — FIXED ({f.get('problem', '')})\n  was: {f.get('was', '')}\n"
+                        f"  now: {sl.get('narration', '')}")
+        else:
+            rows.append(f"Slide {i + 1} — CHECK THIS ({f.get('problem', '')})\n  says: {sl.get('narration', '')}\n"
+                        f"  suggested: {f.get('suggest', '')}")
+    src = (project.get("source") or {}).get("url") or (project.get("source") or {}).get("title") or ""
+    head = ("Fact check of the script — checked against " + (src if src else "general knowledge (no source given)")
+            + ".\nThe AI checker can be wrong too: for anything important, look it up yourself.\n\n")
+    return head + ("\n\n".join(rows) if rows else "Nothing was changed or flagged.") + "\n"
 
 
 def translate_project(llm, project, language, log=print, cancel=None, batch=8):

@@ -12,6 +12,9 @@ WORDS_PER_SEC = 2.5
 
 def notes(slides, i, combine=True):
     """Friendly notes (not problems) for slide i."""
+    fact = slides[i].get("_fact")
+    if isinstance(fact, dict) and fact.get("status") == "fixed":
+        return ["✓ fact fixed: " + str(fact.get("problem", ""))[:70]]
     from .layout import _can_pair
     if combine and i + 1 < len(slides) and _can_pair(slides[i], slides[i + 1]):
         return ["⇄ question: shown together with the next slide"]
@@ -33,6 +36,9 @@ def problems(slides, i):
         out.append(f"on screen ~{round(words / WORDS_PER_SEC)} s")
     if not figs and not props:
         out.append("empty picture")
+    fact = sl.get("_fact")
+    if isinstance(fact, dict) and fact.get("status") == "flagged":
+        out.append("check fact: " + str(fact.get("problem", ""))[:60])
     if len(sl.get("caption") or "") > 60:
         out.append("long headline")
     if i > 0:

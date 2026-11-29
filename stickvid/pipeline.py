@@ -26,7 +26,7 @@ DEFAULTS = {
     "animate_charts": True,      # bars grow, lines draw, diagrams build in
     "section_colors": True, "backdrop": True, "texture": True,   # livelier slides
     "balanced": True, "combine_qa": True, "auto_visuals": True,  # smarter layout
-    "camera_moves": True, "icons": True,                         # push in toward graphics; Lucide icons
+    "camera_moves": False, "icons": True,                        # slow push in toward graphics (off); Lucide icons
     "reveal_timing": "early",    # early | spoken | all — when graphics appear on a slide
     "desc_ai": True, "desc_hashtags": 3, "desc_learn": True, "desc_chapters": True, "desc_credits": True,
     "desc_footer": "", "desc_cta": "",
@@ -34,6 +34,8 @@ DEFAULTS = {
     "wiki_images": True,          # pictures from the topic's Wikipedia article (free for monetized videos only)
     "wiki_images_every": 2,       # at most one slide in N gets one
     "photo_allow_sa": False,      # also allow CC BY-SA pictures (off: public domain, CC0, CC BY only)
+    "review_pictures": False,     # show every real picture before rendering: keep / swap / remove
+    "factcheck_mode": "fix",      # fact check: "fix" the lines it finds, or only "flag" them
     "src_nasa": True,             # when Commons has nothing: NASA Image Library (public domain; no people/logos)
     "src_openverse": True,        # Openverse: CC0 / public domain / CC BY with commercial use (no people/logos)
     "src_smithsonian": True,      # Smithsonian Open Access, CC0 only (needs the free api.data.gov key below)
@@ -180,6 +182,75 @@ def camera_filter(W, H, dur, cam=None, slow=False):
             f"crop={Wd}:{Hd}:x='{x}':y='{y}',scale={W}:{H}:flags=lanczos")
 
 
+def _photos(slides):
+    for i, sl in enumerate(slides):
+        for k, p in enumerate(sl.get("props") or []):
+            if isinstance(p, dict) and p.get("name") == "photo" and p.get("_path"):
+                yield i, k, p
+
+
+def picture_credits(slides):
+    """One line per real picture: what it was for, its credit (author, license, source) and its page."""
+    out = []
+    for _, _, p in _photos(slides):
+        line = f"{p.get('query', '')}: {p.get('_credit', '')} {p.get('_page', '')}".strip()
+        if line not in out:
+            out.append(line)
+    return out
+
+
+def review_items(slides):
+    """The real pictures, for the review window."""
+    from .commons import short_credit
+    from .imagesources import source_of
+    items = []
+    for i, k, p in _photos(slides):
+        sl = slides[i]
+        items.append({"slide": i, "prop": k, "headline": sl.get("caption", ""), "narration": sl.get("narration", ""),
+                      "path": p["_path"], "credit": p.get("_credit", ""), "short": short_credit(p.get("_credit", "")),
+                      "source": source_of(p.get("_credit", "")) or "Wikimedia Commons", "page": p.get("_page", ""),
+                      "caption": p.get("_caption", ""), "query": p.get("_search") or p.get("query", ""),
+                      "tried": [p.get("_page", "")], "action": "keep"})
+    return items
+
+
+def swap_picture(item, s, out_dir):
+    """The next free picture for the same search, skipping the ones already tried. Returns a new item or None."""
+    from . import commons
+    q = item.get("query") or ""
+    if not q or re.match(r"(?i)^file:", q):
+        return None
+    path, credit, page = commons.fetch_photo(q, os.path.join(out_dir, "photos"), lambda m: None,
+                                             skip=[x for x in item.get("tried") or [] if x])
+    if not path:
+        return None
+    from .imagesources import source_of
+    return dict(item, path=path, credit=credit, page=page, short=commons.short_credit(credit),
+                source=source_of(credit) or "Wikimedia Commons",
+                caption=commons.LAST_CAPTION.get(q, "") if s.get("photo_captions", True) else "",
+                tried=(item.get("tried") or []) + [page], action="keep")
+
+
+def apply_review(slides, items, s):
+    """Put the reviewed pictures back: kept/swapped ones replace the photo, removed ones are taken out."""
+    drop = {}
+    for it in items:
+        sl = slides[it["slide"]]
+        props = sl.get("props") or []
+        k = it["prop"]
+        if k >= len(props):
+            continue
+        if it.get("action") == "remove":
+            drop.setdefault(it["slide"], set()).add(k)
+            continue
+        p = props[k]
+        if it.get("path") and it["path"] != p.get("_path"):
+            p.update(_path=it["path"], _credit=it["credit"], _page=it.get("page", ""),
+                     _caption=it.get("caption", "") if s.get("photo_captions", True) else "")
+    for i, ks in drop.items():
+        slides[i]["props"] = [p for k, p in enumerate(slides[i].get("props") or []) if k not in ks]
+
+
 def picture_license_text(credits, s):
     """picture_licenses.txt: every picture with its source, license, author and page."""
     lic = "public domain, CC0, CC BY or CC BY-SA" if s.get("photo_allow_sa") else "public domain, CC0 or CC BY"
@@ -222,7 +293,7 @@ def add_more_pictures(project, slides, s, out_dir, credits, log=print, check=Non
         path, credit, page = commons.fetch_photo(q, os.path.join(out_dir, "photos"), lambda m: None)
         if not path:
             continue
-        sl["props"] = [{"name": "photo", "query": q, "_path": path, "_credit": credit, "_auto": True,
+        sl["props"] = [{"name": "photo", "query": q, "_path": path, "_credit": credit, "_auto": True, "_page": page,
                         "_caption": commons.LAST_CAPTION.get(q, "") if s.get("photo_captions", True) else ""}]
         for f in sl.get("figures") or []:
             f.pop("position", None)
@@ -259,6 +330,8 @@ def add_article_pictures(project, slides, s, out_dir, credits, log=print):
             continue
         keep = [p for p in slides[i].get("props") or [] if p.get("_part") == 2]
         slides[i]["props"] = [{"name": "photo", "query": img["file"], "_path": path, "_credit": img["credit"],
+                               "_page": img["page"], "_search": commons.search_query(slides[i], project.get("topic")
+                                                                                     or project.get("title", "")),
                                "_caption": img.get("caption", "") if s.get("photo_captions", True) else "",
                                "_auto": True}] + keep
         credits.append(f"{img['file']}: {img['credit']} {img['page']}".strip())
@@ -363,7 +436,10 @@ def free_ollama_vram(url, log=print):
         pass
 
 
-def render_project(project, settings, out_dir, log=print, progress=None, cancel=None, only_images=False):
+def render_project(project, settings, out_dir, log=print, progress=None, cancel=None, only_images=False,
+                   review_pictures=None):
+    """review_pictures(items, swap) -> items or None: lets the person keep, swap or remove each real picture
+    before anything is drawn (None cancels the render). See review_items / apply_review."""
     s = dict(DEFAULTS)
     s.update({k: v for k, v in (settings or {}).items() if v is not None})
     slides = project["slides"]
@@ -374,6 +450,10 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         os.makedirs(os.path.join(out_dir, sub), exist_ok=True)
     with open(os.path.join(out_dir, "project.json"), "w", encoding="utf-8") as f:
         json.dump(project, f, indent=2, ensure_ascii=False)
+    if any(isinstance(sl.get("_fact"), dict) for sl in slides):
+        from .script_gen import fact_report
+        with open(os.path.join(out_dir, "fact_check.txt"), "w", encoding="utf-8") as f:
+            f.write(fact_report(project))
 
     def check():
         if cancel and cancel():
@@ -422,7 +502,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
                 from .commons import fetch_photo
                 path, credit, page = fetch_photo(p["query"], os.path.join(out_dir, "photos"), log)
                 if path:
-                    p["_path"], p["_credit"] = path, credit
+                    p["_path"], p["_credit"], p["_page"] = path, credit, page
                     if not p.get("label") and s.get("photo_captions", True):
                         from .commons import LAST_CAPTION
                         p["_caption"] = LAST_CAPTION.get(p["query"], "")
@@ -433,6 +513,15 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         add_article_pictures(project, slides, s, out_dir, credits, log)
     if s.get("real_pictures") and s.get("picture_amount", "some") == "lots":
         add_more_pictures(project, slides, s, out_dir, credits, log, check)
+    if review_pictures and s.get("real_pictures"):
+        items = review_items(slides)
+        if items:
+            log(f"Waiting for you to review {len(items)} picture(s)…")
+            got = review_pictures(items, lambda it: swap_picture(it, s, out_dir))
+            if got is None:
+                raise Cancelled()
+            apply_review(slides, got, s)
+    credits = picture_credits(slides)
     if credits:
         from collections import Counter
         by = Counter(imagesources.source_of(c) or "Wikimedia Commons" for c in credits)
@@ -559,7 +648,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
                                         reveals=reveals[i], grow_on=s.get("animate_charts", True))
             if leads[i]:
                 tl = [((False, False, False, 0), leads[i])] + tl
-            target = animate.camera_target(sl) if s.get("camera_moves", True) else None
+            target = animate.camera_target(sl) if s.get("camera_moves", False) else None
             t_cam = next((t for t, rid in reveals[i] if rid == target), None) if target else None
             if t_cam is not None:  # the camera is moved smoothly by ffmpeg, not drawn frame by frame
                 from .slide import camera_focus

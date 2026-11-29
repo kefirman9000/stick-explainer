@@ -126,14 +126,15 @@ def search(query, limit=12):
 LAST_CAPTION = {}  # query -> caption of the picture fetch_photo picked
 
 
-def fetch_photo(query, folder, log=print):
+def fetch_photo(query, folder, log=print, skip=()):
     """Download the best match for a query. Returns (path, credit, page url) or (None, None, None).
-    The picture's caption is in LAST_CAPTION[query]."""
+    The picture's caption is in LAST_CAPTION[query]. skip: page urls not to use (for 'swap')."""
+    skip = set(x for x in skip or () if x)
     os.makedirs(folder, exist_ok=True)
     from . import imagesources
     imagesources.ALLOW_SA = ALLOW_SA
     key = hashlib.sha1((query.lower() + ("|sa" if ALLOW_SA else "") + "|" + imagesources.signature()
-                        ).encode()).hexdigest()[:12]
+                        + ("|skip:" + "|".join(sorted(skip)) if skip else "")).encode()).hexdigest()[:12]
     meta_path = os.path.join(folder, key + ".txt")
     img_path = os.path.join(folder, key + ".jpg")
     if os.path.isfile(img_path) and os.path.isfile(meta_path):
@@ -141,12 +142,12 @@ def fetch_photo(query, folder, log=print):
         LAST_CAPTION[query] = cap
         return img_path, credit, page
     try:
-        hits = search(query)[:3]
+        hits = [h for h in search(query) if h["page"] not in skip][:3]
     except Exception as e:
         log(f"  Wikimedia Commons search failed for '{query}': {e.__class__.__name__}")
         hits = []
     if not hits:  # nothing free on Commons: NASA, Openverse, Smithsonian, The Met (whichever are on)
-        hits = imagesources.search_all(query, log)[:4]
+        hits = [h for h in imagesources.search_all(query, log) if h["page"] not in skip][:4]
     from PIL import Image
     import io
     for h in hits:

@@ -50,6 +50,10 @@ def load_settings():
             s.update(json.load(f))
     except Exception:
         pass
+    if not s.get("_zoom_off_v119"):  # v1.0.19: the camera zoom is off by default (it can still be turned on)
+        s["camera_moves"] = False
+        s["slow_zoom"] = False
+        s["_zoom_off_v119"] = True
     return s
 
 
@@ -511,7 +515,7 @@ class App(tk.Tk):
         self.pics_on = tk.BooleanVar(value=self.s.get("real_pictures", True))
         self.wiki_on = tk.BooleanVar(value=self.s.get("wiki_images", True))
         self.anim_on = tk.BooleanVar(value=self.s.get("animate", True))
-        self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", True))
+        self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", False))
         chk = ttk.Frame(g)
         chk.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
         ttk.Checkbutton(chk, text="Real photos (free licenses)", variable=self.pics_on).pack(side="left")
@@ -519,6 +523,8 @@ class App(tk.Tk):
                                                                                                padx=(16, 0))
         self.lots_on = tk.BooleanVar(value=self.s.get("picture_amount", "some") == "lots")
         ttk.Checkbutton(chk, text="Lots of pictures", variable=self.lots_on).pack(side="left", padx=(16, 0))
+        self.revpic_on = tk.BooleanVar(value=self.s.get("review_pictures", False))
+        ttk.Checkbutton(chk, text="Check pictures first", variable=self.revpic_on).pack(side="left", padx=(16, 0))
         ttk.Checkbutton(chk, text="Animated figures", variable=self.anim_on).pack(side="left", padx=(16, 0))
         ttk.Checkbutton(chk, text="Camera moves", variable=self.cam_on).pack(side="left", padx=(16, 0))
         ttk.Label(chk, text="   ·  everything else is on the other tabs", foreground=theme.MUTED).pack(side="left")
@@ -610,6 +616,7 @@ class App(tk.Tk):
                                            progress=lambda p: prog(0.35 * p), cancel=cancel, source=src,
                                            fmt=fmt, speakers=hosts,
                                            language=opts["language"], factcheck=opts["factcheck"],
+                                           fact_mode=settings.get("factcheck_mode", "fix"),
                                            photos=settings.get("real_pictures", True),
                                            lessons=settings.get("channel_lessons", "") if settings.get("use_lessons")
                                            else "", review=self._review_outline if opts.get("review") else None,
@@ -645,7 +652,8 @@ class App(tk.Tk):
             proj = self.project or proj  # any edits made while the storyboard was open
         step("Step 3 of 3 — drawing, animating, recording the voice and making the video…")
         res = render_project(proj, settings, folder, log=self.log,
-                             progress=lambda f, m=None: prog(0.35 + 0.6 * f, m), cancel=cancel)
+                             progress=lambda f, m=None: prog(0.35 + 0.6 * f, m), cancel=cancel,
+                             review_pictures=self._review_pictures if settings.get("review_pictures") else None)
         res["folder"] = folder
         res["project"] = proj
         res["related"] = related
@@ -882,6 +890,142 @@ class App(tk.Tk):
             ttk.Button(bar, text="Close", command=win.destroy).pack(side="right")
             ttk.Button(bar, text="⟳ Redraw", command=lambda: (win.destroy(), self.open_storyboard())).pack(
                 side="right", padx=8)
+
+    def _review_pictures(self, items, swap):
+        """From the render thread: show the picture review window and wait. Returns the items or None."""
+        return self._wait_for(lambda box, ev: self._pictures_window(items, swap, box, ev))
+
+    def _pictures_window(self, items, swap, box, ev):
+        """Every real picture with where it's from and its license: keep it, swap it for the next free one, or
+        remove it. The render goes on when you press 'Use these pictures'."""
+        win = tk.Toplevel(self)
+        win.title("Check the pictures")
+        win.geometry(self._scaled(1180, 780))
+        head = ttk.Frame(win, padding=(14, 12, 14, 6))
+        head.pack(fill="x")
+        ttk.Label(head, text=f"{len(items)} real picture(s) in this video", style="H.TLabel").pack(side="left")
+        ttk.Label(head, text="   Each one is free for monetized videos. Swap shows the next free picture for that "
+                             "slide; Remove leaves the slide drawn.", foreground=theme.MUTED).pack(side="left")
+        outer = ttk.Frame(win)
+        outer.pack(fill="both", expand=True, padx=14)
+        cv = tk.Canvas(outer, highlightthickness=0, background=theme.SHEET_BG)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+        sb.pack(side="right", fill="y")
+        inner = ttk.Frame(cv, padding=6)
+        cv.create_window(0, 0, window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+        cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(int(-e.delta / 120), "units"))
+        items = [dict(it) for it in items]
+        thumbs = {}
+        cols = 3
+
+        def thumb(path, faded=False):
+            try:
+                im = Image.open(path).convert("RGB")
+                im.thumbnail((340, 200))
+                if faded:
+                    im = Image.blend(im, Image.new("RGB", im.size, "#888888"), 0.65)
+                return ImageTk.PhotoImage(im)
+            except Exception:
+                return None
+
+        def card(k):
+            it = items[k]
+            r, c = divmod(k, cols)
+            fr = ttk.Frame(inner, padding=8, style="Card.TFrame")
+            fr.grid(row=r, column=c, sticky="nsew", padx=6, pady=6)
+            img = thumb(it["path"], it["action"] == "remove")
+            thumbs[k] = img
+            ttk.Label(fr, image=img).pack(anchor="w") if img else ttk.Label(fr, text="(can't show)").pack()
+            ttk.Label(fr, text=f"Slide {it['slide'] + 1} · {it['headline'][:48]}", font=("", 10, "bold")).pack(
+                anchor="w", pady=(6, 0))
+            if it.get("caption"):
+                ttk.Label(fr, text=f"Caption: {it['caption']}", wraplength=330).pack(anchor="w")
+            ttk.Label(fr, text=it["short"], foreground=theme.MUTED, wraplength=330).pack(anchor="w")
+            ttk.Label(fr, text=f"Source: {it['source']}", foreground=theme.MUTED).pack(anchor="w")
+            row = ttk.Frame(fr)
+            row.pack(anchor="w", pady=(6, 0))
+            if it["action"] == "remove":
+                ttk.Label(row, text="Removed", foreground=theme.OFF).pack(side="left")
+                ttk.Button(row, text="Undo", style="Small.TButton",
+                           command=lambda: set_action(k, "keep")).pack(side="left", padx=6)
+            elif it.get("_busy"):
+                ttk.Label(row, text="Looking for another free picture…").pack(side="left")
+            else:
+                ttk.Button(row, text="⟳ Swap", style="Small.TButton",
+                           command=lambda: do_swap(k)).pack(side="left")
+                ttk.Button(row, text="✕ Remove", style="Small.TButton",
+                           command=lambda: set_action(k, "remove")).pack(side="left", padx=6)
+            if it.get("page"):
+                ttk.Button(row, text="License page ↗", style="Small.TButton",
+                           command=lambda: webbrowser.open(it["page"])).pack(side="left")
+            if it.get("_note"):
+                ttk.Label(fr, text=it["_note"], foreground=theme.OFF, wraplength=330).pack(anchor="w")
+            return fr
+
+        frames = {}
+
+        def refresh(k):
+            if k in frames:
+                frames[k].destroy()
+            frames[k] = card(k)
+
+        def set_action(k, a):
+            items[k]["action"] = a
+            items[k].pop("_note", None)
+            refresh(k)
+
+        def do_swap(k):
+            items[k]["_busy"] = True
+            items[k].pop("_note", None)
+            refresh(k)
+
+            def work():
+                try:
+                    new = swap(items[k])
+                except Exception:
+                    new = None
+
+                def show():
+                    if not win.winfo_exists():
+                        return
+                    items[k].pop("_busy", None)
+                    if new:
+                        items[k] = dict(new)
+                    else:
+                        items[k]["_note"] = "No other free picture found for this slide — keep it or remove it."
+                    refresh(k)
+                self.q.put(("call", show))
+            threading.Thread(target=work, daemon=True).start()
+
+        for k in range(len(items)):
+            refresh(k)
+        bar = ttk.Frame(win, padding=14)
+        bar.pack(fill="x")
+
+        def finish(result):
+            if box is not None:
+                box["result"] = result
+            win.destroy()
+            if ev is not None:
+                ev.set()
+
+        def go():
+            if any(it.get("_busy") for it in items):
+                messagebox.showinfo("Pictures", "Still looking for a picture — one moment.", parent=win)
+                return
+            finish([{k: v for k, v in it.items() if not k.startswith("_")} for it in items])
+
+        def remove_all():
+            for k in range(len(items)):
+                items[k]["action"] = "remove"
+                refresh(k)
+        win.protocol("WM_DELETE_WINDOW", lambda: finish(None))
+        ttk.Button(bar, text="🎬  Use these pictures", style="Accent.TButton", command=go).pack(side="right")
+        ttk.Button(bar, text="Remove all", command=remove_all).pack(side="right", padx=8)
+        ttk.Button(bar, text="Cancel the render", command=lambda: finish(None)).pack(side="left")
 
     def _review_outline(self, outline):
         """Called from the writing thread: show the outline, wait for the user's edits."""
@@ -1154,8 +1298,15 @@ class App(tk.Tk):
         ttk.Combobox(o, textvariable=self.lang_var, state="readonly", width=14,
                      values=list(tts.LANGUAGE_VOICES)).grid(row=3, column=1, sticky="w", padx=6)
         self.fc_on = tk.BooleanVar(value=self.s.get("factcheck", True))
-        ttk.Checkbutton(o, text="Fact-check pass (checks against the source when there is one)",
-                        variable=self.fc_on).grid(row=3, column=2, columnspan=3, sticky="w", padx=(16, 0))
+        fcf = ttk.Frame(o)
+        fcf.grid(row=3, column=2, columnspan=3, sticky="w", padx=(16, 0))
+        ttk.Checkbutton(fcf, text="Fact-check against the source:", variable=self.fc_on).pack(side="left")
+        self.FACT_MODES = {"fix the lines it finds": "fix", "only flag them (wording kept)": "flag"}
+        self.fact_mode_var = tk.StringVar(value=next((k for k, v in self.FACT_MODES.items()
+                                                      if v == self.s.get("factcheck_mode", "fix")),
+                                                     "fix the lines it finds"))
+        ttk.Combobox(fcf, textvariable=self.fact_mode_var, values=list(self.FACT_MODES), state="readonly",
+                     width=26).pack(side="left", padx=4)
         ttk.Button(o, text="Translate this project into the language…", command=self.translate).grid(
             row=3, column=5, sticky="w")
         self.review_on = tk.BooleanVar(value=self.s.get("review_outline", False))
@@ -1366,6 +1517,7 @@ class App(tk.Tk):
                                                    progress=lambda p: self.progress(p, None), cancel=cancel,
                                                    source=src, fmt=fmt, speakers=hosts, language=lang,
                                                    factcheck=fc, photos=self.s.get("real_pictures", True),
+                                                   fact_mode=self.FACT_MODES.get(self.fact_mode_var.get(), "fix"),
                                                    lessons=self.s.get("channel_lessons", "")
                                                    if self.s.get("use_lessons") else "",
                                                    review=self._review_outline if review else None,
@@ -1424,7 +1576,7 @@ class App(tk.Tk):
         info = ttk.Frame(right)
         info.pack(fill="x", pady=4)
         self.slide_info = tk.StringVar()
-        ttk.Label(info, textvariable=self.slide_info, foreground=theme.MUTED).pack(side="left")
+        ttk.Label(info, textvariable=self.slide_info, foreground=theme.MUTED, wraplength=760, justify="left").pack(side="left")
         ttk.Button(info, text="▶ Hear this slide", command=self.hear_slide).pack(side="right")
         ttk.Button(info, text="Preview", command=self.preview_slide).pack(side="right", padx=4)
         ttk.Button(info, text="Apply changes", command=self.apply_slide).pack(side="right")
@@ -1495,7 +1647,14 @@ class App(tk.Tk):
         if s.get("image_prompt"):
             scene["image_prompt"] = s["image_prompt"]
         self.scene.insert("1.0", json.dumps(scene, indent=1, ensure_ascii=False))
-        self.slide_info.set(f"Slide {idx + 1} · {script_gen.word_count(s['narration'])} words")
+        info = f"Slide {idx + 1} · {script_gen.word_count(s['narration'])} words"
+        fact = s.get("_fact")
+        if isinstance(fact, dict):
+            if fact.get("status") == "flagged":
+                info += f"  ·  ⚠ fact check: {fact.get('problem', '')}  —  suggested: {fact.get('suggest', '')}"
+            else:
+                info += f"  ·  ✓ fact fixed: {fact.get('problem', '')}"
+        self.slide_info.set(info)
         self.preview_slide()
 
     def apply_slide(self, quiet=False):
@@ -1517,7 +1676,10 @@ class App(tk.Tk):
                 self.project["speakers"].append(spk)
         else:
             s.pop("speaker", None)
-        s["narration"] = " ".join(self.narr.get("1.0", "end").split())
+        new_narr = " ".join(self.narr.get("1.0", "end").split())
+        if new_narr != s.get("narration"):
+            s.pop("_fact", None)  # you've rewritten it: the fact-check note no longer applies
+        s["narration"] = new_narr
         s["figures"] = scene.get("figures", [])
         s["props"] = scene.get("props", [])
         s["image_prompt"] = scene.get("image_prompt", s.get("image_prompt", ""))
@@ -1953,7 +2115,7 @@ class App(tk.Tk):
         ttk.Checkbutton(sm, text="Add a graphic to plain slides that mention a number (68%, 1 in 4, $25 billion)",
                         variable=self.autov_on).pack(anchor="w")
         if not hasattr(self, "cam_on"):
-            self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", True))
+            self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", False))
         self.icons_on = tk.BooleanVar(value=self.s.get("icons", True))
         self.kin_on = tk.BooleanVar(value=self.s.get("kinetic", True))
         rt = ttk.Frame(sm)
@@ -2007,6 +2169,11 @@ class App(tk.Tk):
                                                        "Mixed (recommended)"))
         ttk.Combobox(pr, textvariable=self.photo_style_var, values=list(self.PHOTO_STYLES), state="readonly",
                      width=20).pack(side="left")
+        if not hasattr(self, "revpic_on"):
+            self.revpic_on = tk.BooleanVar(value=self.s.get("review_pictures", False))
+        ttk.Checkbutton(b, text="Let me check the pictures before the video is made (keep, swap or remove each "
+                                "one; the render waits for you, also in batch and queue)",
+                        variable=self.revpic_on).pack(anchor="w", pady=(2, 0))
         self.cap_photo_on = tk.BooleanVar(value=self.s.get("photo_captions", True))
         ttk.Checkbutton(b, text="Caption under each photo saying what it shows (from its description at the source)",
                         variable=self.cap_photo_on).pack(anchor="w", pady=(2, 0))
@@ -2235,7 +2402,8 @@ class App(tk.Tk):
 
         def work():
             return render_project(proj, settings, out, log=self.log, progress=self.progress,
-                                  cancel=self.cancel_flag.is_set, only_images=images_only)
+                                  cancel=self.cancel_flag.is_set, only_images=images_only,
+                                  review_pictures=self._review_pictures if settings.get("review_pictures") else None)
 
         def done(res):
             if res and res.get("video"):
@@ -2843,6 +3011,8 @@ class App(tk.Tk):
             s["real_pictures"] = self.pics_on.get()
             s["wiki_images"] = self.wiki_on.get()
             s["photo_allow_sa"] = self.sa_on.get()
+            if hasattr(self, "revpic_on"):
+                s["review_pictures"] = self.revpic_on.get()
             for k, v in getattr(self, "src_vars", {}).items():
                 s["src_" + k] = v.get()
             if hasattr(self, "si_key"):
@@ -2869,7 +3039,9 @@ class App(tk.Tk):
         if hasattr(self, "model_var"):
             fmt, hosts = self._hosts()
             s.update(format=fmt, hosts=hosts, niche=self.niche_var.get().strip(), language=self.lang_var.get(),
-                     factcheck=self.fc_on.get(), review_outline=self.review_on.get())
+                     factcheck=self.fc_on.get(), review_outline=self.review_on.get(),
+                     factcheck_mode=self.FACT_MODES.get(self.fact_mode_var.get(), "fix")
+                     if hasattr(self, "fact_mode_var") else self.s.get("factcheck_mode", "fix"))
             self.ollama_svc.url = self.ollama_url.get().strip().rstrip("/")
             s.update(ollama_model=self.model_var.get().strip(), ollama_url=self.ollama_url.get().strip(),
                      minutes=int(self.min_var.get() or 10), audience=self.aud_var.get(), tone=self.tone_var.get())
