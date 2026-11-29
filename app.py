@@ -98,6 +98,7 @@ class App(tk.Tk):
         self._preview_img = None
         self.voice_map = {}  # label -> id
 
+        theme.set_dark(bool(self.s.get("dark_mode")))
         theme.apply(self)
 
         self.ollama_svc = services.OllamaService(self.s.get("ollama_url", "http://localhost:11434"))
@@ -314,6 +315,8 @@ class App(tk.Tk):
         ttk.Button(tb, text="⟳ Update", style="Header.TButton", command=self.check_updates).pack(side="right")
         ttk.Button(tb, text="🗂 Storyboard", style="Header.TButton", command=self.open_storyboard).pack(
             side="right", padx=4)
+        ttk.Button(tb, text="☀ Light" if theme.DARK else "🌙 Dark", style="Header.TButton",
+                   command=self.toggle_dark).pack(side="right", padx=4)
         ttk.Button(tb, text="🩺 Check my setup", style="Header.TButton", command=self.open_selftest).pack(
             side="right", padx=4)
         ver = updater.local_version().get("commit", "")[:7]
@@ -366,7 +369,8 @@ class App(tk.Tk):
         ttk.Label(o, text="Who talks?", font=big).grid(row=0, column=2, sticky="w", padx=(30, 8))
         self.easy_fmt = tk.StringVar(value="One narrator")
         ttk.Combobox(o, textvariable=self.easy_fmt, state="readonly", width=16, font=big,
-                     values=["One narrator", "Two hosts chatting"]).grid(row=0, column=3, sticky="w")
+                     values=["One narrator", "Two hosts chatting", "Three hosts (panel)"]).grid(row=0, column=3,
+                                                                                            sticky="w")
         ttk.Label(o, text="Voice", font=big).grid(row=0, column=4, sticky="w", padx=(30, 8))
         self.easy_voice = tk.StringVar(value=self.s.get("easy_voice") or next(iter(self.EASY_VOICES)))
         self.easy_voice_box = ttk.Combobox(o, textvariable=self.easy_voice, state="readonly", width=26, font=big,
@@ -396,6 +400,7 @@ class App(tk.Tk):
         ttk.Checkbutton(o3, text="Start with a question", variable=self.oq_on).pack(side="left", padx=(16, 0))
         self.nf_on = tk.BooleanVar(value=self.s.get("no_filler", True))
         ttk.Checkbutton(o3, text="No “stay tuned” filler", variable=self.nf_on).pack(side="left", padx=(16, 0))
+        self._build_easy_more(f)
         o4 = ttk.Frame(f)
         o4.pack(fill="x", pady=(2, 6))
         ttk.Label(o4, text="Video", font=big, width=7).pack(side="left")
@@ -431,6 +436,79 @@ class App(tk.Tk):
         ttk.Label(f, text="That's it. The other tabs are optional, for editing slides, more voices and looks.\n"
                           "The first video takes longer: the AI writer and the voice download once.",
                   style="Sub.TLabel").pack(anchor="w", pady=(16, 0))
+
+    def _music_choices(self):
+        ch = {"No music": ""}
+        ch.update({label: "builtin:" + k for k, label in sfx.MUSIC_TRACKS.items()})
+        return ch
+
+    def _build_easy_more(self, f):
+        """'More options' on the Easy tab. Its switches are the same ones the other tabs use."""
+        holder = ttk.Frame(f)
+        holder.pack(fill="x")
+        more = ttk.Frame(f, padding=(0, 4, 0, 4))
+        btn = ttk.Button(holder, text="More options ▾", style="Small.TButton")
+        btn.pack(anchor="w", pady=(2, 2))
+
+        state = {"open": False}
+
+        def toggle():
+            state["open"] = not state["open"]
+            if state["open"]:
+                more.pack(fill="x", after=holder)
+            else:
+                more.pack_forget()
+            btn.configure(text="Fewer options ▴" if state["open"] else "More options ▾")
+            self.s["easy_more_open"] = state["open"]
+        btn.configure(command=toggle)
+
+        g = ttk.Frame(more)
+        g.pack(fill="x")
+
+        def lab(text, row, col):
+            ttk.Label(g, text=text).grid(row=row, column=col, sticky="w", padx=(0 if col == 0 else 24, 8), pady=3)
+        lab("Audience", 0, 0)
+        ttk.Combobox(g, textvariable=self.aud_var, width=22, values=[
+            "curious adults", "complete beginners", "teenagers", "kids (8-12)", "students", "experts",
+            "busy professionals"]).grid(row=0, column=1, sticky="w")
+        lab("Tone", 0, 2)
+        ttk.Combobox(g, textvariable=self.tone_var, values=TONES, width=30).grid(row=0, column=3, sticky="w")
+        self.style_names = {k: d["name"] for k, d in tts.STYLES.items()}
+        self.style_var = tk.StringVar(value=self.style_names.get(self.s.get("voice_style", "natural"), "Natural"))
+        lab("Reading style", 1, 0)
+        ttk.Combobox(g, textvariable=self.style_var, values=list(self.style_names.values()), state="readonly",
+                     width=22).grid(row=1, column=1, sticky="w")
+        self.speed_var = tk.DoubleVar(value=float(self.s.get("tts_speed", 1.0)))
+        lab("Speaking speed", 1, 2)
+        spf = ttk.Frame(g)
+        spf.grid(row=1, column=3, sticky="w")
+        ttk.Scale(spf, from_=0.75, to=1.5, variable=self.speed_var, length=180).pack(side="left")
+        sl = ttk.Label(spf, width=6)
+        sl.pack(side="left", padx=6)
+        self.speed_var.trace_add("write", lambda *a: sl.configure(text=f"{self.speed_var.get():.2f}×"))
+        sl.configure(text=f"{self.speed_var.get():.2f}×")
+        self.theme_var = tk.StringVar(value=self.s["theme"])
+        lab("Look", 2, 0)
+        ttk.Combobox(g, textvariable=self.theme_var, values=list(THEMES), state="readonly", width=22).grid(
+            row=2, column=1, sticky="w")
+        self.music_choices = self._music_choices()
+        mp = self.s.get("music_path", "")
+        self.music_label = tk.StringVar(value=next((l for l, v in self.music_choices.items() if v == mp),
+                                                   mp or "No music"))
+        lab("Background music", 2, 2)
+        ttk.Combobox(g, textvariable=self.music_label, values=list(self.music_choices), width=30).grid(
+            row=2, column=3, sticky="w")
+        self.pics_on = tk.BooleanVar(value=self.s.get("real_pictures", True))
+        self.anim_on = tk.BooleanVar(value=self.s.get("animate", True))
+        self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", True))
+        chk = ttk.Frame(g)
+        chk.grid(row=3, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        ttk.Checkbutton(chk, text="Real photos from Wikimedia", variable=self.pics_on).pack(side="left")
+        ttk.Checkbutton(chk, text="Animated figures", variable=self.anim_on).pack(side="left", padx=(16, 0))
+        ttk.Checkbutton(chk, text="Camera moves", variable=self.cam_on).pack(side="left", padx=(16, 0))
+        ttk.Label(chk, text="   ·  everything else is on the other tabs", foreground=theme.MUTED).pack(side="left")
+        if self.s.get("easy_more_open"):
+            toggle()
 
     def _easy_kind(self, text):
         if sources.is_url(text):
@@ -482,17 +560,23 @@ class App(tk.Tk):
         v2 = self.EASY_PARTNER.get(v1) or ("kokoro:am_michael" if base[1:2] == "f" else "kokoro:af_heart")
         if lang != "English":
             v1, v2 = tts.LANGUAGE_VOICES.get(lang, (v1, v2))
-        return {"minutes": int(self.easy_len.get().split()[0]), "duo": self.easy_fmt.get().startswith("Two"),
-                "voice": v1, "voice2": v2, "language": lang, "factcheck": self.fc_on.get(),
+        fmt = "trio" if self.easy_fmt.get().startswith("Three") else "duo" if self.easy_fmt.get().startswith("Two") \
+            else "narrator"
+        v3 = next(v for v in ("kokoro:bf_emma", "kokoro:bm_george", "kokoro:af_nicole") if v not in (v1, v2))
+        return {"minutes": int(self.easy_len.get().split()[0]), "duo": fmt != "narrator", "fmt": fmt,
+                "voice": v1, "voice2": v2, "voice3": v3, "language": lang, "factcheck": self.fc_on.get(),
                 "thumb": self.easy_thumb.get(), "shorts": self.extras_on.get(), "upload": self.auto_up.get(),
                 "review": self.review_on.get(), "check_slides": self.cs_on.get()}
 
     def make_video_job(self, text, opts, settings, step, prog, cancel):
         """Everything from a box of text to a finished (and optionally uploaded) video. Runs in a thread."""
         kind, _ = self._easy_kind(text)
+        fmt = opts.get("fmt") or ("duo" if opts.get("duo") else "narrator")
         settings = dict(settings, voice=opts["voice"], voice2=opts["voice2"], make_thumbnail=opts.get("thumb", True),
                         make_shorts=opts.get("shorts", False))
-        hosts = ["Alex", "Sam"] if opts["duo"] else ["Narrator"]
+        if opts.get("voice3"):
+            settings["voice3"] = opts["voice3"]
+        hosts = {"trio": ["Alex", "Sam", "Jo"], "duo": ["Alex", "Sam"]}.get(fmt, ["Narrator"])
         step("Step 1 of 3 — getting the AI writer ready…")
         llm = script_gen.Ollama(settings.get("ollama_url", "http://localhost:11434"))
         model = llm.auto_model(settings.get("ollama_model", ""), log=self.log, cancel=cancel)
@@ -509,7 +593,7 @@ class App(tk.Tk):
         proj = script_gen.generate_project(llm, topic, opts["minutes"], settings.get("audience", "curious adults"),
                                            settings.get("tone", TONES[0]), "", log=self.log,
                                            progress=lambda p: prog(0.35 * p), cancel=cancel, source=src,
-                                           fmt="duo" if opts["duo"] else "narrator", speakers=hosts,
+                                           fmt=fmt, speakers=hosts,
                                            language=opts["language"], factcheck=opts["factcheck"],
                                            photos=settings.get("real_pictures", True),
                                            lessons=settings.get("channel_lessons", "") if settings.get("use_lessons")
@@ -569,6 +653,17 @@ class App(tk.Tk):
                 return None
         return box.get("result")
 
+    def toggle_dark(self):
+        if not messagebox.askyesno("Dark mode", f"Switch to {'light' if theme.DARK else 'dark'} mode? "
+                                                "The app restarts (your project is saved first)."):
+            return
+        self.s["dark_mode"] = not theme.DARK
+        self.save_settings()
+        if self.project:
+            self.save_project(quiet=True)
+        self.destroy()
+        updater.restart()
+
     def open_storyboard(self):
         if not self.project or not self.project.get("slides"):
             messagebox.showinfo("Storyboard", "Make or open a project first.")
@@ -601,7 +696,7 @@ class App(tk.Tk):
                   + "   ·   click a slide to open it", foreground=theme.MUTED).pack(side="left")
         outer = ttk.Frame(win)
         outer.pack(fill="both", expand=True, padx=14)
-        cv = tk.Canvas(outer, highlightthickness=0, background="#e9ebf1")
+        cv = tk.Canvas(outer, highlightthickness=0, background=theme.SHEET_BG)
         sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
         cv.configure(yscrollcommand=sb.set)
         cv.pack(side="left", fill="both", expand=True)
@@ -1117,7 +1212,7 @@ class App(tk.Tk):
         self.vthumb_box = ttk.Combobox(tr, textvariable=self.vthumb, width=20)
         self.vthumb_box.pack(side="left", padx=4)
         ttk.Button(tr, text="Preview thumbnail", command=self.preview_thumb).pack(side="left")
-        self.canvas = tk.Label(right, background="#ddd", width=640, height=360)
+        self.canvas = tk.Label(right, background=theme.TROUGH, width=640, height=360)
         self.canvas.pack(anchor="w")
         info = ttk.Frame(right)
         info.pack(fill="x", pady=4)
@@ -1346,14 +1441,16 @@ class App(tk.Tk):
                           "'Name: line' scripts, in order of who speaks first).", foreground=theme.MUTED).grid(
             row=4, column=1, sticky="w", padx=6)
         ttk.Label(v, text="Style").grid(row=5, column=0, sticky="w")
-        self.style_var = tk.StringVar()
+        if not hasattr(self, "style_var"):
+            self.style_var = tk.StringVar()
         self.style_names = {k: d["name"] for k, d in tts.STYLES.items()}
         self.style_box = ttk.Combobox(v, textvariable=self.style_var, values=list(self.style_names.values()),
                                       state="readonly", width=30)
         self.style_box.grid(row=5, column=1, sticky="w", padx=6, pady=4)
         self.style_var.set(self.style_names.get(self.s.get("voice_style", "natural"), "Natural"))
         ttk.Label(v, text="Speed").grid(row=6, column=0, sticky="w")
-        self.speed_var = tk.DoubleVar(value=float(self.s.get("tts_speed", 1.0)))
+        if not hasattr(self, "speed_var"):
+            self.speed_var = tk.DoubleVar(value=float(self.s.get("tts_speed", 1.0)))
         sp = ttk.Frame(v)
         sp.grid(row=6, column=1, sticky="w", padx=6)
         ttk.Scale(sp, from_=0.75, to=1.5, variable=self.speed_var, length=240).pack(side="left")
@@ -1599,7 +1696,8 @@ class App(tk.Tk):
         self.tab_look = f
         a = ttk.LabelFrame(f, text="Slides", padding=10)
         a.pack(fill="x")
-        self.theme_var = tk.StringVar(value=self.s["theme"])
+        if not hasattr(self, "theme_var"):
+            self.theme_var = tk.StringVar(value=self.s["theme"])
         self.font_var = tk.StringVar(value=self.s["font"])
         self.accent_var = tk.StringVar(value=self.s.get("accent") or "")
         self.cap_on = tk.BooleanVar(value=self.s["show_captions"])
@@ -1647,7 +1745,8 @@ class App(tk.Tk):
                                  "builds in beside it (needs animation on)", variable=self.qa_on).pack(anchor="w")
         ttk.Checkbutton(sm, text="Add a graphic to plain slides that mention a number (68%, 1 in 4, $25 billion)",
                         variable=self.autov_on).pack(anchor="w")
-        self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", True))
+        if not hasattr(self, "cam_on"):
+            self.cam_on = tk.BooleanVar(value=self.s.get("camera_moves", True))
         self.icons_on = tk.BooleanVar(value=self.s.get("icons", True))
         self.kin_on = tk.BooleanVar(value=self.s.get("kinetic", True))
         ttk.Checkbutton(sm, text="Moving text — big punchline words appear as they're spoken", variable=self.kin_on
@@ -1664,7 +1763,8 @@ class App(tk.Tk):
                          ("mixed", "Drawn, plus ComfyUI for slides ticked 'Use ComfyUI'"),
                          ("comfy", "ComfyUI for every slide (slow; caption drawn on top)")]:
             ttk.Radiobutton(b, text=txt, variable=self.img_mode, value=val).pack(anchor="w")
-        self.pics_on = tk.BooleanVar(value=self.s.get("real_pictures", True))
+        if not hasattr(self, "pics_on"):
+            self.pics_on = tk.BooleanVar(value=self.s.get("real_pictures", True))
         ttk.Checkbutton(b, text="Mix in real pictures from Wikimedia Commons (maps, places, objects — free licenses, "
                                 "credits added to the description)", variable=self.pics_on).pack(anchor="w", pady=(6, 0))
         cf = ttk.Frame(b)
@@ -1688,7 +1788,8 @@ class App(tk.Tk):
                                                                                                 padx=6)
         ttk.Checkbutton(c, text="Slow zoom (Ken Burns; renders slower)", variable=self.zoom_on).pack(
             side="left", padx=16)
-        self.anim_on = tk.BooleanVar(value=self.s.get("animate", True))
+        if not hasattr(self, "anim_on"):
+            self.anim_on = tk.BooleanVar(value=self.s.get("animate", True))
         ttk.Checkbutton(c, text="Animate figures (blink, talk, gesture)", variable=self.anim_on).pack(
             side="left", padx=16)
 
@@ -1739,11 +1840,11 @@ class App(tk.Tk):
         self.norm_on = tk.BooleanVar(value=self.s.get("normalize_audio", True))
         self.enc_var = tk.StringVar(value=self.s.get("encoder", "auto"))
         ttk.Label(a, text="Background music").grid(row=0, column=0, sticky="w")
-        self.music_choices = {"No music": ""}
-        self.music_choices.update({label: "builtin:" + k for k, label in sfx.MUSIC_TRACKS.items()})
-        cur = next((l for l, v in self.music_choices.items() if v == self.music_var.get()),
-                   self.music_var.get() or "No music")
-        self.music_label = tk.StringVar(value=cur)
+        self.music_choices = self._music_choices()
+        if not hasattr(self, "music_label"):
+            cur = next((l for l, v in self.music_choices.items() if v == self.music_var.get()),
+                       self.music_var.get() or "No music")
+            self.music_label = tk.StringVar(value=cur)
         mf = ttk.Frame(a)
         mf.grid(row=0, column=1, sticky="w", padx=6, pady=4)
         ttk.Combobox(mf, textvariable=self.music_label, values=list(self.music_choices), width=50).pack(side="left")
@@ -1806,7 +1907,7 @@ class App(tk.Tk):
         ttk.Button(b, text="Stop", command=self.stop).pack(side="left")
         ttk.Button(b, text="Open output folder", command=self.open_output).pack(side="right")
         self.logbox = tk.Text(f, height=20, state="disabled", wrap="word", font=(theme.MONO, 9),
-                              background="#151827", foreground="#d6d9e6", insertbackground="#d6d9e6", highlightthickness=0)
+                              background=theme.LOG_BG, foreground="#d6d9e6", insertbackground="#d6d9e6", highlightthickness=0)
         self.logbox.pack(fill="both", expand=True)
 
     def preview_music(self):
@@ -2336,9 +2437,9 @@ class App(tk.Tk):
         tree.column("details", width=620)
         tree.pack(fill="both", expand=True, padx=10)
         try:
-            tree.tag_configure("fail", background="#ffd9d6")
-            tree.tag_configure("warn", background="#fff3c4")
-            tree.tag_configure("ok", background="#e3f6e6")
+            tree.tag_configure("fail", background="#4a2326" if theme.DARK else "#ffd9d6")
+            tree.tag_configure("warn", background="#4a3f16" if theme.DARK else "#fff3c4")
+            tree.tag_configure("ok", background="#1d3b26" if theme.DARK else "#e3f6e6")
         except tk.TclError:
             pass
         bf = ttk.Frame(win, padding=10)

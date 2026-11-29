@@ -52,6 +52,8 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
 - **Emphasis** (Voice tab): a short beat before turns like "But…", "Here's the thing…" or "It turns out…", and key numbers and exclamations read a little slower so they land.
 - **Moving text** (Look tab): the most memorable line of a section can appear as big words, one by one, as they're spoken.
 - **Recap slide** (Script tab): near the end, a whiteboard with the 3–4 things to remember and a short spoken summary.
+- **Dark mode:** 🌙 Dark / ☀ Light in the title bar (the app restarts to switch; your project is saved first).
+- **More options on the ★ Easy tab:** open *More options ▾* for audience, tone, reading style, speaking speed, look, background music, real photos, animated figures and camera moves (the same switches as on the other tabs), and *Who talks* now has *Three hosts (panel)*.
 - **Storyboard:** 🗂 Storyboard shows every slide on one sheet in a couple of seconds, with timestamps and likely problems flagged (empty picture, a slide on screen too long, the same picture twice). Click a slide to edit it. Tick *Check the slides first* and the Easy tab stops after writing so you can look before the long render.
 - **All the switches in one place:** the ★ Easy tab has a Script row (fact-check, check the outline, honest charts) and a Video row (check the slides, animate charts, captions on the video, thumbnail, Shorts). Batch never stops to ask.
 - **Diagrams for ideas, not just numbers:** steps with arrows, a cycle, a Venn diagram, a "1 in 4" pictogram of little people, a gauge, a quote card, a two-column comparison or pros-and-cons table, a pyramid of levels and a dictionary-style definition card. The AI writer picks them where they explain things best.

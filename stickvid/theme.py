@@ -30,6 +30,33 @@ OK = "#1a9a4a"
 OFF = "#9aa0b2"
 DANGER = "#d64545"
 DANGER_HOVER = "#c03838"
+HEADER_HOVER = "#2c3149"
+HEADER_PRESSED = "#363c58"
+BORDER_HOVER = "#c5c9d6"
+DANGER_BORDER = "#f0c4c4"
+TROUGH = "#e3e5ee"
+SCROLL = "#cfd3de"
+SCROLL_HOVER = "#aeb3c2"
+LOG_BG = "#151827"
+SHEET_BG = "#e9ebf1"
+DARK = False
+
+DARK_PALETTE = dict(
+    BG="#15171e", SURFACE="#1e2129", HEADER="#0d0f14", HEADER_FG="#f2f3f7", HEADER_MUTED="#8a90a6",
+    BORDER="#2f3341", BORDER_FOCUS="#8b85ff", TEXT="#e7e9f0", MUTED="#9aa1b5", ACCENT="#7c75ff",
+    ACCENT_HOVER="#8f89ff", ACCENT_PRESSED="#6b63f0", ACCENT_SOFT="#2b2950", BTN="#252935", BTN_HOVER="#2e3342",
+    BTN_PRESSED="#383e50", DISABLED="#596073", OK="#3fcf72", OFF="#6c7286", DANGER="#ff6b6b",
+    DANGER_HOVER="#ff5252", HEADER_HOVER="#1c1f28", HEADER_PRESSED="#262a36", BORDER_HOVER="#444a5c",
+    DANGER_BORDER="#5a2e33", TROUGH="#2a2e3b", SCROLL="#3a3f4f", SCROLL_HOVER="#4d5367", LOG_BG="#0f1117",
+    SHEET_BG="#101218")
+
+
+def set_dark(on):
+    """Switch the palette (call before apply(); widgets made before it keep their colours)."""
+    global DARK
+    if on and not DARK:
+        globals().update(DARK_PALETTE)
+        DARK = True
 
 FAMILY = "Segoe UI" if sys.platform == "win32" else ("Helvetica Neue" if sys.platform == "darwin" else "DejaVu Sans")
 MONO = "Consolas" if sys.platform == "win32" else ("Menlo" if sys.platform == "darwin" else "DejaVu Sans Mono")
@@ -125,10 +152,10 @@ def apply(root):
     style.configure("HeaderMuted.TLabel", background=HEADER, foreground=HEADER_MUTED, font=(FAMILY, 10))
     _flat(style, "Header.TButton", HEADER, foreground=HEADER_FG, padding=(10, 5), relief="flat",
           focuscolor=HEADER)
-    style.map("Header.TButton", background=[("pressed", "#363c58"), ("active", "#2c3149")],
-              lightcolor=[("pressed", "#363c58"), ("active", "#2c3149")],
-              darkcolor=[("pressed", "#363c58"), ("active", "#2c3149")],
-              bordercolor=[("pressed", "#363c58"), ("active", "#2c3149")])
+    style.map("Header.TButton", background=[("pressed", HEADER_PRESSED), ("active", HEADER_HOVER)],
+              lightcolor=[("pressed", HEADER_PRESSED), ("active", HEADER_HOVER)],
+              darkcolor=[("pressed", HEADER_PRESSED), ("active", HEADER_HOVER)],
+              bordercolor=[("pressed", HEADER_PRESSED), ("active", HEADER_HOVER)])
 
     # service strip / status bar
     style.configure("Strip.TFrame", background=SURFACE)
@@ -144,7 +171,7 @@ def apply(root):
               background=[("disabled", BG), ("pressed", BTN_PRESSED), ("active", BTN_HOVER)],
               lightcolor=[("disabled", BG), ("pressed", BTN_PRESSED), ("active", BTN_HOVER)],
               darkcolor=[("disabled", BG), ("pressed", BTN_PRESSED), ("active", BTN_HOVER)],
-              bordercolor=[("focus", BORDER_FOCUS), ("active", "#c5c9d6")],
+              bordercolor=[("focus", BORDER_FOCUS), ("active", BORDER_HOVER)],
               foreground=[("disabled", DISABLED)])
     style.configure("Small.TButton", padding=(8, 3))
     for name, size, pad in (("Accent.TButton", 10, (14, 7)), ("Big.TButton", 11, (18, 9)),
@@ -157,7 +184,7 @@ def apply(root):
                   darkcolor=[("disabled", DISABLED), ("pressed", ACCENT_PRESSED), ("active", ACCENT_HOVER)],
                   bordercolor=[("disabled", DISABLED), ("pressed", ACCENT_PRESSED), ("active", ACCENT_HOVER)],
                   foreground=[("disabled", "#ffffff")])
-    _flat(style, "Danger.TButton", SURFACE, border="#f0c4c4", foreground=DANGER, padding=(12, 6),
+    _flat(style, "Danger.TButton", SURFACE, border=DANGER_BORDER, foreground=DANGER, padding=(12, 6),
           relief="flat", focuscolor=SURFACE)
     style.map("Danger.TButton",
               background=[("pressed", DANGER_HOVER), ("active", DANGER)],
@@ -172,7 +199,7 @@ def apply(root):
                         bordercolor=BORDER, lightcolor=SURFACE, darkcolor=SURFACE, padding=(6, 4),
                         arrowcolor=MUTED, insertcolor=TEXT, arrowsize=13)
         style.map(name,
-                  bordercolor=[("focus", BORDER_FOCUS), ("hover", "#c5c9d6")],
+                  bordercolor=[("focus", BORDER_FOCUS), ("hover", BORDER_HOVER)],
                   lightcolor=[("focus", SURFACE)], darkcolor=[("focus", SURFACE)],
                   fieldbackground=[("readonly", SURFACE), ("disabled", BG)],
                   background=[("readonly", SURFACE), ("active", SURFACE), ("pressed", SURFACE)],
@@ -210,18 +237,18 @@ def apply(root):
     style.configure("TLabelframe.Label", background=BG, foreground=ACCENT, font=(FAMILY, 10, "bold"))
 
     # progress, scale, scrollbars, separators
-    style.configure("TProgressbar", background=ACCENT, troughcolor="#e3e5ee", bordercolor="#e3e5ee",
+    style.configure("TProgressbar", background=ACCENT, troughcolor=TROUGH, bordercolor=TROUGH,
                     lightcolor=ACCENT, darkcolor=ACCENT, thickness=8)
     style.configure("Horizontal.TProgressbar", thickness=8)
-    style.configure("TScale", background=ACCENT, troughcolor="#e3e5ee", bordercolor=BG,
+    style.configure("TScale", background=ACCENT, troughcolor=TROUGH, bordercolor=BG,
                     lightcolor=ACCENT, darkcolor=ACCENT, sliderthickness=16, sliderlength=16)
     style.map("TScale", background=[("active", ACCENT_HOVER)])
     for orient in ("Vertical", "Horizontal"):
-        style.configure(f"{orient}.TScrollbar", background="#cfd3de", troughcolor=BG, bordercolor=BG,
-                        lightcolor="#cfd3de", darkcolor="#cfd3de", arrowcolor=MUTED, relief="flat",
+        style.configure(f"{orient}.TScrollbar", background=SCROLL, troughcolor=BG, bordercolor=BG,
+                        lightcolor=SCROLL, darkcolor=SCROLL, arrowcolor=MUTED, relief="flat",
                         gripcount=0, arrowsize=12)
-        style.map(f"{orient}.TScrollbar", background=[("active", "#aeb3c2"), ("pressed", ACCENT)],
-                  lightcolor=[("active", "#aeb3c2")], darkcolor=[("active", "#aeb3c2")])
+        style.map(f"{orient}.TScrollbar", background=[("active", SCROLL_HOVER), ("pressed", ACCENT)],
+                  lightcolor=[("active", SCROLL_HOVER)], darkcolor=[("active", SCROLL_HOVER)])
     style.configure("TSeparator", background=BORDER)
 
     # tables
