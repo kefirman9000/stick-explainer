@@ -48,9 +48,13 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
 - **Faster rendering:** animation frames are drawn on several CPU cores at once, and clips are encoded two or three at a time.
 - **⟳ Update button:** pulls the newest version from GitHub. Your settings, projects and voices are kept.
 
+## Download (Windows)
+
+**[⬇ StickExplainer-Windows-v1.0.0.zip](https://github.com/kefirman9000/stick-explainer/raw/main/releases/StickExplainer-Windows-v1.0.0.zip)** — unzip it anywhere, then follow the steps below. Newer versions arrive through the app's ⟳ Update button.
+
 ## How to use it (Windows)
 
-1. On GitHub, click **Code → Download ZIP**, then unzip it anywhere (for example, your Desktop).
+1. Download the zip above (or click **Code → Download ZIP**), then unzip it anywhere (for example, your Desktop).
 2. Double-click **Start Stick Explainer.bat**.
    - The first time, it installs everything by itself, including Python and Ollama if you don't have them (say **Y** when it asks). Just wait.
    - After that, the same file opens the app straight away.

@@ -11,7 +11,9 @@ import requests
 
 APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VERSION_FILE = os.path.join(APP_DIR, "version.json")
-KEEP = {"settings.json", "projects", "voices", ".venv", "tools", "version.json", "fonts", "music"}
+KEEP = {"settings.json", "projects", "voices", ".venv", "tools", "version.json", "fonts", "music", "releases",
+        "batch.json", "uploads.json", "youtube_token.json", "crash.log"}
+RELEASE_TAG = "[release]"  # commits that only add download files; not an app update
 
 
 def local_version():
@@ -23,14 +25,16 @@ def local_version():
 
 
 def latest(repo, branch="main"):
-    r = requests.get(f"https://api.github.com/repos/{repo}/commits/{branch}", timeout=15,
-                     headers={"Accept": "application/vnd.github+json"})
+    """Newest commit that changed the app (skips '[release]' commits that only add download zips)."""
+    r = requests.get(f"https://api.github.com/repos/{repo}/commits", params={"sha": branch, "per_page": 20},
+                     timeout=15, headers={"Accept": "application/vnd.github+json"})
     if r.status_code == 404:
         raise RuntimeError(f"Repo {repo} (branch {branch}) not found or private.")
     r.raise_for_status()
-    j = r.json()
-    return {"commit": j["sha"], "date": j["commit"]["committer"]["date"],
-            "message": j["commit"]["message"].splitlines()[0]}
+    commits = r.json()
+    pick = next((c for c in commits if not c["commit"]["message"].startswith(RELEASE_TAG)), commits[0])
+    return {"commit": pick["sha"], "date": pick["commit"]["committer"]["date"],
+            "message": pick["commit"]["message"].splitlines()[0]}
 
 
 def check(repo, branch="main"):
