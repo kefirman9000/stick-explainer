@@ -253,16 +253,45 @@ def reading_plan(text, lang, smart=True, pause_k=1.0, speed=1.0, max_chars=300, 
     return [(x, 0.1, 1.0) for x in sentences(clean_for_speech(text), max_chars)]
 
 
-def _render(plan, gen, out_path, default_rate):
-    """gen(text, speed factor) -> (float samples, rate). Joins every piece with its pause."""
-    parts, rate = [], default_rate
+def _simplify(text):
+    """Plainer text for an engine that couldn't read a piece (odd symbols, quotes, dashes)."""
+    s = re.sub(r"[\"“”‘’«»()\[\]{}*_#~^|<>]", " ", text)
+    s = re.sub(r"[—–-]+", ", ", s)
+    s = re.sub(r"[^\w\s.,!?;:']", " ", s)
+    return re.sub(r"\s{2,}", " ", s).strip(" ,")
+
+
+def _render(plan, gen, out_path, default_rate, log=None):
+    """gen(text, speed factor) -> (float samples, rate). Joins every piece with its pause.
+    A piece an engine can't read (it returns no audio and a sample rate of 0) is tried once more in plainer
+    text and otherwise left out, instead of breaking the whole file."""
+    parts, rate, lost = [], 0, []
     for text, gap, *rest in plan:
-        a, rate = gen(text, rest[0] if rest else 1.0)
-        parts.append(np.asarray(a, dtype=np.float32).flatten())
-        parts.append(np.zeros(int(rate * max(0.0, gap)), dtype=np.float32))
-    if not parts:
-        parts = [np.zeros(int(rate * 0.3), dtype=np.float32)]
-    write_wav(out_path, np.concatenate(parts), rate)
+        k = rest[0] if rest else 1.0
+        a, r = gen(text, k)
+        a = np.asarray(a if a is not None else [], dtype=np.float32).flatten()
+        if a.size == 0 or not r:
+            plain = _simplify(text)
+            if plain and plain != text:
+                a, r = gen(plain, k)
+                a = np.asarray(a if a is not None else [], dtype=np.float32).flatten()
+        if a.size == 0 or not r:
+            lost.append(text)
+        else:
+            rate = rate or int(r)
+            parts.append(a)
+        parts.append(None if not gap else gap)
+    rate = rate or int(default_rate)
+    if lost and log:
+        log(f"  the voice couldn't read {len(lost)} bit(s) of text, left out: " + " | ".join(x[:40] for x in lost))
+    audio = [p if not isinstance(p, float) else np.zeros(int(rate * max(0.0, p)), dtype=np.float32)
+             for p in parts if p is not None]
+    if lost and len(lost) == len(plan):
+        raise RuntimeError("This voice produced no sound for this text. Try another voice, or check the text "
+                           "for unusual characters.")
+    if not audio:
+        audio = [np.zeros(int(rate * 0.3), dtype=np.float32)]
+    write_wav(out_path, np.concatenate(audio), rate)
     return out_path
 
 
@@ -287,6 +316,8 @@ def parse_pronunciations(text):
 
 
 def write_wav(path, audio, sr):
+    if not sr or int(sr) <= 0:
+        raise RuntimeError("The voice returned audio without a sample rate.")
     audio = np.clip(np.asarray(audio, dtype=np.float32).flatten(), -1, 1)
     with wave.open(path, "wb") as w:
         w.setnchannels(1)
@@ -447,10 +478,13 @@ class PiperTTS:
         plan = reading_plan(text, voice_lang("piper:" + self.mid), self.smart, self.pause_k, self.speed,
                             emphasis=self.emphasis)
 
+        model_rate = int(getattr(self.tts, "sample_rate", 0) or 22050)
+
         def gen(t, k=1.0):
             a = self.tts.generate(t, sid=0, speed=float(self.speed) * k)
-            return a.samples, a.sample_rate
-        return _render(plan, gen, out_path, 22050)
+            samples = np.asarray(a.samples if a.samples is not None else [], dtype=np.float32)
+            return samples, (a.sample_rate or (model_rate if samples.size else 0))
+        return _render(plan, gen, out_path, model_rate, self.log)
 
 
 class CloudTTS:
