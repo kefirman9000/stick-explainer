@@ -222,29 +222,25 @@ def review_items(slides, topic=""):
 
 
 def swap_picture(item, s, out_dir):
-    """The next free picture for the same search, skipping the ones already tried. Returns a new item or None."""
-    from . import commons
+    """The next free picture for the same search, skipping the ones already tried. Returns a new item or None.
+    Searches every source side by side and gives up after about 40 seconds."""
     q = item.get("query") or ""
     if not q or re.match(r"(?i)^file:", q):
+        q = item.get("headline") or ""
+    if not q:
         return None
-    path, credit, page = commons.fetch_photo(q, os.path.join(out_dir, "photos"), lambda m: None,
-                                             skip=[x for x in item.get("tried") or [] if x], topic=item.get("topic", ""))
-    if not path:
-        return None
-    from .imagesources import source_of
-    return dict(item, path=path, credit=credit, page=page, short=commons.short_credit(credit),
-                source=source_of(credit) or "Wikimedia Commons",
-                caption=commons.LAST_CAPTION.get(q, "") if s.get("photo_captions", True) else "",
-                tried=(item.get("tried") or []) + [page], action="keep")
+    got = picture_choices(q, s, out_dir, item, limit_s=40, n=1)
+    return got[0] if got else None
 
 
-def picture_choices(query, s, out_dir, item=None, cancel=None):
+def picture_choices(query, s, out_dir, item=None, cancel=None, progress=None, limit_s=60, n=8):
     """Up to 8 free pictures for a search (for the review window's 'More pictures'). Each comes back as a review
     item for the same slide, ready to use."""
     from . import commons
     topic = (item or {}).get("topic", "")
-    found = commons.choices(query, os.path.join(out_dir, "photos", "choices"), topic, n=8, log=lambda m: None,
-                            cancel=cancel)
+    found = commons.choices(query, os.path.join(out_dir, "photos", "choices"), topic, n=n, log=lambda m: None,
+                            skip=(item or {}).get("tried") or (), cancel=cancel, progress=progress,
+                            limit_s=limit_s)
     out = []
     for c in found:
         it = dict(item or {}, path=c["path"], credit=c["credit"], page=c["page"], short=c["short"],
@@ -614,7 +610,8 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
         if items or free:
             log(f"Waiting for you to review {len(items)} picture(s)…")
             got = review_pictures(items, lambda it: swap_picture(it, s, out_dir),
-                                  lambda q, it=None, cancel=None: picture_choices(q, s, out_dir, it, cancel), free)
+                                  lambda q, it=None, cancel=None, progress=None:
+                                  picture_choices(q, s, out_dir, it, cancel, progress), free)
             if got is None:
                 raise Cancelled()
             apply_review(slides, got, s)

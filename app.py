@@ -1117,12 +1117,15 @@ class App(tk.Tk):
             if busy["on"] or not q.get().strip():
                 return
             busy["on"] = True
-            status.set("Searching every source… (10-30 seconds)")
+            status.set("Searching every source… (up to a minute)")
             words = q.get().strip()
+
+            def say(m):
+                self.q.put(("call", lambda: win.winfo_exists() and busy["on"] and status.set(m)))
 
             def work():
                 try:
-                    found = choices(words, item)
+                    found = choices(words, item, cancel=lambda: not stop.get("open", True), progress=say)
                 except Exception as e:
                     found, err = [], str(e)
                 else:
@@ -1138,7 +1141,13 @@ class App(tk.Tk):
             threading.Thread(target=work, daemon=True).start()
         ttk.Button(sr, text="🔎 Search", command=search).pack(side="left")
         ent.bind("<Return>", search)
-        ttk.Button(win, text="Close", command=win.destroy).pack(side="right", padx=14, pady=(0, 12))
+        stop = {"open": True}
+
+        def close():
+            stop["open"] = False  # a search still running stops downloading
+            win.destroy()
+        win.protocol("WM_DELETE_WINDOW", close)
+        ttk.Button(win, text="Close", command=close).pack(side="right", padx=14, pady=(0, 12))
         search()
 
     def _pictures_window(self, items, swap, box, ev, choices=None, free=None):
@@ -1199,7 +1208,7 @@ class App(tk.Tk):
                 ttk.Button(row, text="Undo", style="Small.TButton",
                            command=lambda: set_action(k, "keep")).pack(side="left", padx=6)
             elif it.get("_busy"):
-                ttk.Label(row, text="Looking for another free picture…").pack(side="left")
+                ttk.Label(row, text="Looking for another free picture… (up to 40 s)").pack(side="left")
             else:
                 ttk.Button(row, text="⟳ Swap", style="Small.TButton",
                            command=lambda: do_swap(k)).pack(side="left")

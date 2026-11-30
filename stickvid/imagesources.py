@@ -73,7 +73,7 @@ def _name(t, n=60):
 
 # ---------------------------------------------------------------- NASA
 def nasa(query, limit=20):
-    r = requests.get("https://images-api.nasa.gov/search", headers=UA, timeout=20,
+    r = requests.get("https://images-api.nasa.gov/search", headers=UA, timeout=12,
                      params={"q": query, "media_type": "image", "page_size": limit})
     r.raise_for_status()
     out = []
@@ -84,10 +84,8 @@ def nasa(query, limit=20):
         kws = " ".join(d.get("keywords") or [])
         if not nid or risky(title, desc, kws) or OTHER_OWNER.search(desc + " " + (d.get("secondary_creator") or "")):
             continue
-        thumb = next((l.get("href") for l in it.get("links") or [] if l.get("render") == "image"
-                      or str(l.get("href", "")).endswith(".jpg")), "")
         base = f"https://images-assets.nasa.gov/image/{nid}/{nid}"
-        urls = [base + "~large.jpg", base + "~orig.jpg", base + "~medium.jpg"] + ([thumb] if thumb else [])
+        urls = [base + "~large.jpg", base + "~medium.jpg", base + "~orig.jpg"]  # original last (size-capped)
         center = d.get("center") or ""
         who = "NASA" + (f" {center}" if center and center.upper() not in ("HQ",) else "")
         out.append({"title": nid, "url": urls[0], "urls": urls, "about": f"{title} {desc[:400]} {kws}",
@@ -103,7 +101,7 @@ OV_LICENSES = {"cc0": "CC0", "pdm": "Public domain", "by": "CC BY", "by-sa": "CC
 
 def openverse(query, limit=20):
     lic = "cc0,pdm,by" + (",by-sa" if ALLOW_SA else "")
-    r = requests.get("https://api.openverse.org/v1/images/", headers=UA, timeout=20, params={
+    r = requests.get("https://api.openverse.org/v1/images/", headers=UA, timeout=12, params={
         "q": query, "license": lic, "license_type": "commercial", "page_size": limit, "mature": "false"})
     r.raise_for_status()
     out = []
@@ -140,7 +138,7 @@ def openverse(query, limit=20):
 def smithsonian(query, limit=20):
     if not SI_KEY.strip():
         return []
-    r = requests.get("https://api.si.edu/openaccess/api/v1.0/search", headers=UA, timeout=25, params={
+    r = requests.get("https://api.si.edu/openaccess/api/v1.0/search", headers=UA, timeout=12, params={
         "q": f"{query} AND online_media_type:Images", "rows": limit, "api_key": SI_KEY.strip()})
     r.raise_for_status()
     out = []
@@ -168,18 +166,23 @@ def smithsonian(query, limit=20):
 
 # ---------------------------------------------------------------- The Met
 def met(query, limit=12):
-    r = requests.get("https://collectionapi.metmuseum.org/public/collection/v1/search", headers=UA, timeout=20,
+    r = requests.get("https://collectionapi.metmuseum.org/public/collection/v1/search", headers=UA, timeout=12,
                      params={"q": query, "hasImages": "true"})
     r.raise_for_status()
     ids = (r.json().get("objectIDs") or [])[:limit]
-    out = []
-    for oid in ids:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def obj(oid):
         try:
-            o = requests.get(f"https://collectionapi.metmuseum.org/public/collection/v1/objects/{oid}",
-                             headers=UA, timeout=15).json()
+            return oid, requests.get(f"https://collectionapi.metmuseum.org/public/collection/v1/objects/{oid}",
+                                     headers=UA, timeout=8).json()
         except Exception:
-            continue
-        if not o.get("isPublicDomain") or not (o.get("primaryImage") or o.get("primaryImageSmall")):
+            return oid, None
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        objs = list(ex.map(obj, ids))
+    out = []
+    for oid, o in objs:
+        if not o or not o.get("isPublicDomain") or not (o.get("primaryImage") or o.get("primaryImageSmall")):
             continue
         if risky(o.get("title"), o.get("objectName"), people=False):
             continue
@@ -187,7 +190,8 @@ def met(query, limit=12):
         cap = _short(o.get("title"))
         if o.get("objectDate"):
             cap = f"{cap} ({o['objectDate']})" if cap and len(cap) < 55 else cap
-        urls = [u for u in (o.get("primaryImage"), o.get("primaryImageSmall")) if u]
+        # the web-size image first: the originals can be tens of megabytes
+        urls = [u for u in (o.get("primaryImageSmall"), o.get("primaryImage")) if u]
         who = artist or "The Metropolitan Museum of Art"
         out.append({"title": f"met-{oid}", "url": urls[0], "urls": urls, "page": o.get("objectURL") or "",
                     "about": f"{o.get('title') or ''} {o.get('objectName') or ''} {o.get('culture') or ''} "

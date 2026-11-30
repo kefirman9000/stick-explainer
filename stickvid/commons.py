@@ -5,6 +5,8 @@ import html
 import os
 import re
 
+import time
+
 import requests
 
 from .sources import UA
@@ -165,22 +167,9 @@ def fetch_photo(query, folder, log=print, skip=(), topic=""):
         hits = relevant([h for h in imagesources.search_all(query, log) if h["page"] not in skip], query, topic)[:4]
     if not hits:
         log(f"  no picture clearly about '{query}' — that slide stays drawn")
-    from PIL import Image
-    import io
+    deadline = time.time() + 75
     for h in hits:
-        im = None
-        for u in h.get("urls") or [h["url"]]:
-            try:
-                r = requests.get(u, headers=UA, timeout=60)
-                if r.status_code != 200:
-                    continue
-                im = Image.open(io.BytesIO(r.content)).convert("RGB")
-                if im.width < 640 or im.height < 400:
-                    im = None
-                    continue
-                break
-            except Exception:
-                im = None
+        im = _download_image(h, timeout=20, deadline=deadline)
         if im is None:
             continue
         try:
@@ -197,16 +186,27 @@ def fetch_photo(query, folder, log=print, skip=(), topic=""):
     return None, None, None
 
 
-def _download_image(h, timeout=60):
-    """The picture for a hit (PIL image, at least 640x400), or None."""
+MAX_BYTES = 25 * 1024 * 1024  # skip giant originals (some museum scans are 50+ MB)
+
+
+def _download_image(h, timeout=15, deadline=None):
+    """The picture for a hit (PIL image, at least 640x400), or None. Each try is cut off after `timeout`
+    seconds, files over MAX_BYTES are skipped, and nothing starts after `deadline` (time.time())."""
     from PIL import Image
     import io
     for u in h.get("urls") or [h["url"]]:
+        if deadline and time.time() > deadline:
+            return None
         try:
-            r = requests.get(u, headers=UA, timeout=timeout)
-            if r.status_code != 200:
-                continue
-            im = Image.open(io.BytesIO(r.content)).convert("RGB")
+            with requests.get(u, headers=UA, timeout=(8, timeout), stream=True) as r:
+                if r.status_code != 200 or int(r.headers.get("Content-Length") or 0) > MAX_BYTES:
+                    continue
+                buf, t0 = io.BytesIO(), time.time()
+                for chunk in r.iter_content(1 << 16):
+                    buf.write(chunk)
+                    if buf.tell() > MAX_BYTES or time.time() - t0 > timeout * 2:
+                        raise IOError("too big or too slow")
+            im = Image.open(io.BytesIO(buf.getvalue())).convert("RGB")
             if im.width >= 640 and im.height >= 400:
                 return im
         except Exception:
@@ -214,20 +214,38 @@ def _download_image(h, timeout=60):
     return None
 
 
-def choices(query, folder, topic="", n=8, log=print, skip=(), cancel=None):
+def choices(query, folder, topic="", n=8, log=print, skip=(), cancel=None, progress=None, limit_s=60):
     """Several free pictures for a search, for you to choose from: every source that's switched on, best match
     first. Each is downloaded (so it's ready to use) and comes back as
     {"path", "credit", "page", "caption", "source", "relevance"}. Licenses are checked exactly as for automatic
-    pictures; how well each matches the words is only used for the order."""
+    pictures; how well each matches the words is only used for the order. Sources are searched and pictures
+    downloaded side by side, and it gives up after about `limit_s` seconds with what it has."""
+    from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
     from . import imagesources
     imagesources.ALLOW_SA, imagesources.ALLOW_PEOPLE = ALLOW_SA, ALLOW_PEOPLE
+    deadline = time.time() + limit_s
+    say = progress or (lambda m: None)
     skip = set(x for x in skip or () if x)
+    say("Searching Wikimedia Commons" + "".join(", " + imagesources.NAMES[k] for k in imagesources.enabled()) + "…")
+    jobs = {"Wikimedia Commons": lambda: search(query, limit=20)}
+    for k in imagesources.enabled():
+        jobs[imagesources.NAMES[k]] = (lambda k=k: imagesources.SEARCH[k](query))
     hits = []
-    try:
-        hits += search(query, limit=20)
-    except Exception as e:
-        log(f"  Wikimedia Commons search failed: {e.__class__.__name__}")
-    hits += imagesources.search_all(query, log, want=0)
+    sx = ThreadPoolExecutor(max_workers=len(jobs))
+    futs = {sx.submit(f): name for name, f in jobs.items()}
+    done, _ = wait(futs, timeout=max(5, min(15, deadline - time.time())))
+    for name in jobs:  # keep Commons first, then the others in their usual order
+        for f in done:
+            if futs[f] != name:
+                continue
+            try:
+                hits += f.result()
+            except Exception as e:
+                log(f"  {name} search failed: {e.__class__.__name__}")
+    late = [futs[f] for f in futs if f not in done]
+    if late:
+        log("  no answer yet from " + ", ".join(late) + " — went on without it")
+    sx.shutdown(wait=False, cancel_futures=True)
     seen, ranked = set(), []
     for k, h in enumerate(hits):
         if h["page"] in skip or h["page"] in seen:
@@ -235,22 +253,40 @@ def choices(query, folder, topic="", n=8, log=print, skip=(), cancel=None):
         seen.add(h["page"])
         ranked.append((relevance(h, query, topic), -k, h))
     ranked.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    ranked = ranked[: n * 2]
     os.makedirs(folder, exist_ok=True)
-    out = []
-    for score, _, h in ranked:
-        if len(out) >= n or (cancel and cancel()):
-            break
-        im = _download_image(h, timeout=30)
+    say(f"Found {len(ranked)} — downloading the best {min(n, len(ranked))}…")
+
+    def grab(item):
+        score, _, h = item
+        im = _download_image(h, timeout=15, deadline=deadline)
         if im is None:
-            continue
+            return None
         if max(im.size) > 2400:
             im.thumbnail((2400, 2400))
         path = os.path.join(folder, "pick_" + hashlib.sha1(h["page"].encode()).hexdigest()[:12] + ".jpg")
         im.save(path, quality=92)
-        out.append({"path": path, "credit": h["credit"], "page": h["page"], "caption": h.get("caption", ""),
-                    "source": imagesources.source_of(h["credit"]) or "Wikimedia Commons",
-                    "short": short_credit(h["credit"]), "relevance": round(score, 2)})
-    return out
+        return {"path": path, "credit": h["credit"], "page": h["page"], "caption": h.get("caption", ""),
+                "source": imagesources.source_of(h["credit"]) or "Wikimedia Commons",
+                "short": short_credit(h["credit"]), "relevance": round(score, 2), "_rank": -item[1]}
+    out = []
+    ex = ThreadPoolExecutor(max_workers=6)
+    pending = {ex.submit(grab, r) for r in ranked}
+    while pending and len(out) < n and time.time() < deadline and not (cancel and cancel()):
+        done, pending = wait(pending, timeout=1.0, return_when=FIRST_COMPLETED)
+        for f in done:
+            try:
+                r = f.result()
+            except Exception:
+                r = None
+            if r:
+                out.append(r)
+                say(f"Downloaded {len(out)} of {min(n, len(ranked))}…")
+    for f in pending:
+        f.cancel()
+    ex.shutdown(wait=False, cancel_futures=True)
+    out.sort(key=lambda c: (-c["relevance"], c["_rank"]))
+    return out[:n]
 
 
 # ---------------------------------------------------------------- pictures from a Wikipedia article
