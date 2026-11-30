@@ -375,8 +375,9 @@ class App(tk.Tk):
         m0 = int(self.s.get("minutes", 10) or 0)
         self.easy_len = tk.StringVar(value=f"{m0} minutes" if m0 else self.AUTO_LEN)
         ttk.Combobox(o, textvariable=self.easy_len, state="readonly", width=20, font=big,
-                     values=[self.AUTO_LEN] + [f"{m} minutes" for m in (3, 5, 10, 15, 20, 30, 45, 60)]).grid(row=0, column=1,
-                                                                                         sticky="w")
+                     values=[self.AUTO_LEN] + [f"{m} minutes" for m in (3, 5, 10, 15, 20, 30, 45, 60)]).grid(
+            row=0, column=1, sticky="w")
+        self._sync_length()
         ttk.Label(o, text="Who talks?", font=big).grid(row=0, column=2, sticky="w", padx=(30, 8))
         self.easy_fmt = tk.StringVar(value="One narrator")
         ttk.Combobox(o, textvariable=self.easy_fmt, state="readonly", width=16, font=big,
@@ -461,6 +462,32 @@ class App(tk.Tk):
         ttk.Label(f, text="That's it. The other tabs are optional, for editing slides, more voices and looks.\n"
                           "The first video takes longer: the AI writer and the voice download once.",
                   style="Sub.TLabel").pack(anchor="w", pady=(16, 0))
+
+    def _sync_length(self):
+        """The Easy tab's length and the Script tab's are the same setting: keep them in step."""
+        if not hasattr(self, "auto_len_on"):
+            return
+
+        def from_easy(*a):
+            m = self._len_minutes()
+            if self.auto_len_on.get() != (m == 0):
+                self.auto_len_on.set(m == 0)
+            if m and self.min_var.get() != m:
+                self.min_var.set(m)
+            self._len_auto_toggle()
+
+        def from_script(*a):
+            try:
+                m = 0 if self.auto_len_on.get() else int(self.min_var.get() or 10)
+            except (tk.TclError, ValueError):
+                return
+            want = self.AUTO_LEN if m == 0 else f"{m} minutes"
+            if self.easy_len.get() != want:
+                self.easy_len.set(want)
+        self.easy_len.trace_add("write", from_easy)
+        self.auto_len_on.trace_add("write", from_script)
+        self.min_var.trace_add("write", from_script)
+        from_easy()
 
     AUTO_LEN = "Auto (natural length)"
 
@@ -1409,6 +1436,7 @@ class App(tk.Tk):
         ttk.Checkbutton(lf, text="Auto (natural length)", variable=self.auto_len_on, command=auto_toggle).pack(
             side="left", padx=(8, 0))
         auto_toggle()
+        self._len_auto_toggle = auto_toggle
         ttk.Label(o, text="Format").grid(row=0, column=2, sticky="w", padx=(16, 0))
         ttk.Combobox(o, textvariable=self.fmt_var, values=list(script_gen.FORMATS.values()), state="readonly",
                      width=24).grid(row=0, column=3, sticky="w", padx=6)
