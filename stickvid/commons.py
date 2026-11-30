@@ -16,11 +16,16 @@ FREE = re.compile(r"^(cc0|cc-zero|public domain|pd\b|pd-|no restrictions|cc by ?
 # unclear — only used when the person turns it on.
 SHARE_ALIKE = re.compile(r"^cc by-sa( ?[1-4]\.\d)?\b", re.I)
 ALLOW_SA = False  # set from the settings before searching
+ALLOW_PEOPLE = True  # pictures of identifiable people are allowed (informational use); children never are
+CHILDREN = re.compile(r"\b(child|children|kid|kids|baby|babies|infant|toddler|minor|minors|schoolgirl|schoolboy|"
+                      r"schoolchildren|teen|teens|teenager|teenagers|boy|boys|girl|girls|pupil|pupils)\b", re.I)
 
 
 def license_ok(lic, meta=None, allow_sa=None):
-    """Free for monetized videos? Also refuses files Commons flags for personality rights (identifiable
-    people) or trademarks, which can need permission for commercial use even when the photo is free."""
+    """Free for monetized videos? Refuses files Commons flags for trademarks or insignia, pictures of children,
+    and — when pictures of people aren't allowed — files flagged for personality rights (identifiable people).
+    Personality rights limit using a person to sell or endorse something, not showing them in an informational
+    video, so with people allowed those files are used (never in the thumbnail)."""
     lic = (lic or "").strip()
     if re.search(r"\b(nc|nd|non-?commercial|no ?deriv|fair use|non-free)\b", lic, re.I):
         return False
@@ -28,7 +33,13 @@ def license_ok(lic, meta=None, allow_sa=None):
     if not (FREE.match(lic) or (sa and SHARE_ALIKE.match(lic))):
         return False
     restr = _strip(((meta or {}).get("Restrictions") or {}).get("value", "")).lower()
-    return not any(w in restr for w in ("personality", "trademark", "insignia"))
+    if any(w in restr for w in ("trademark", "insignia")):
+        return False
+    if "personality" in restr and not ALLOW_PEOPLE:
+        return False
+    about = " ".join(_strip(((meta or {}).get(k) or {}).get("value", ""))
+                     for k in ("ObjectName", "ImageDescription", "Categories"))
+    return not CHILDREN.search(about)  # never pictures of children
 
 
 CAMERA_NAME = re.compile(r"^(img|dsc|dscn|dscf|p\d|pict|photo|image|file|sam|gopr|dji|pxl)[\s_-]*\d+", re.I)
@@ -133,7 +144,9 @@ def fetch_photo(query, folder, log=print, skip=()):
     os.makedirs(folder, exist_ok=True)
     from . import imagesources
     imagesources.ALLOW_SA = ALLOW_SA
-    key = hashlib.sha1((query.lower() + ("|sa" if ALLOW_SA else "") + "|" + imagesources.signature()
+    imagesources.ALLOW_PEOPLE = ALLOW_PEOPLE
+    key = hashlib.sha1((query.lower() + ("|sa" if ALLOW_SA else "") + ("|ppl" if ALLOW_PEOPLE else "") + "|"
+                        + imagesources.signature()
                         + ("|skip:" + "|".join(sorted(skip)) if skip else "")).encode()).hexdigest()[:12]
     meta_path = os.path.join(folder, key + ".txt")
     img_path = os.path.join(folder, key + ".jpg")

@@ -2399,6 +2399,9 @@ class App(tk.Tk):
                                                        "Mixed (recommended)"))
         ttk.Combobox(pr, textvariable=self.photo_style_var, values=list(self.PHOTO_STYLES), state="readonly",
                      width=20).pack(side="left")
+        self.people_on = tk.BooleanVar(value=self.s.get("photo_people", True))
+        ttk.Checkbutton(b, text="Allow pictures of people (to show who they are; never children, never in the "
+                                "thumbnail or as an endorsement)", variable=self.people_on).pack(anchor="w", pady=(2, 0))
         if not hasattr(self, "revpic_on"):
             self.revpic_on = tk.BooleanVar(value=self.s.get("review_pictures", False))
         ttk.Checkbutton(b, text="Let me check the pictures before the video is made (keep, swap or remove each "
@@ -2430,8 +2433,8 @@ class App(tk.Tk):
         ttk.Label(kr, text="Smithsonian API key (free from api.data.gov/signup)").pack(side="left")
         self.si_key = tk.StringVar(value=self.s.get("si_api_key", ""))
         ttk.Entry(kr, textvariable=self.si_key, width=44, show="•").pack(side="left", padx=6)
-        ttk.Label(b, text="NASA: public domain, no people or logos · Openverse: CC0 / public domain / CC BY for "
-                          "commercial use, no people or logos · Smithsonian: CC0 only · The Met: public-domain "
+        ttk.Label(b, text="NASA: public domain, no logos · Openverse: CC0 / public domain / CC BY for "
+                          "commercial use, no logos · Smithsonian: CC0 only · The Met: public-domain "
                           "artworks. Each credit says which source it came from.",
                   foreground=theme.MUTED, wraplength=1100, justify="left").pack(anchor="w")
         cf = ttk.Frame(b)
@@ -3254,6 +3257,8 @@ class App(tk.Tk):
             s["photo_allow_sa"] = self.sa_on.get()
             if hasattr(self, "revpic_on"):
                 s["review_pictures"] = self.revpic_on.get()
+            if hasattr(self, "people_on"):
+                s["photo_people"] = self.people_on.get()
             for k, v in getattr(self, "src_vars", {}).items():
                 s["src_" + k] = v.get()
             if hasattr(self, "si_key"):

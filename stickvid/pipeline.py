@@ -40,8 +40,9 @@ DEFAULTS = {
     "pron_model": "small",        # Whisper size: base / small / medium
     "review_pictures": False,     # show every real picture before rendering: keep / swap / remove
     "factcheck_mode": "fix",      # fact check: "fix" the lines it finds, or only "flag" them
-    "src_nasa": True,             # when Commons has nothing: NASA Image Library (public domain; no people/logos)
-    "src_openverse": True,        # Openverse: CC0 / public domain / CC BY with commercial use (no people/logos)
+    "photo_people": True,         # pictures of people allowed (informational use; never children, never thumbnails)
+    "src_nasa": True,             # when Commons has nothing: NASA Image Library (public domain; no logos)
+    "src_openverse": True,        # Openverse: CC0 / public domain / CC BY with commercial use (no logos)
     "src_smithsonian": True,      # Smithsonian Open Access, CC0 only (needs the free api.data.gov key below)
     "src_met": True,              # The Met Open Access: public-domain artworks (CC0)
     "si_api_key": "",             # free key from https://api.data.gov/signup/
@@ -291,17 +292,22 @@ def picture_license_text(credits, s):
             "the credit lines are also in the YouTube description. Each line: what it was for, then the author,\n"
             "license and source ('via ...'), then the page to check it on.\n\n"
             "Sources and what was checked:\n"
-            "- Wikimedia Commons: license read from each file; files with personality-rights or trademark warnings\n"
-            "  are never used.\n"
-            "- NASA Image Library: NASA pictures are generally not copyrighted; pictures of people, NASA logos/\n"
-            "  insignia, and anything crediting someone else or mentioning copyright are skipped.\n"
+            "- Wikimedia Commons: license read from each file; files flagged for trademarks or insignia are never\n"
+            "  used" + ("." if s.get("photo_people", True) else ", nor files flagged for personality rights.") + "\n"
+            "- NASA Image Library: NASA pictures are generally not copyrighted; NASA logos/insignia and anything\n"
+            "  crediting someone else or mentioning copyright are skipped.\n"
             "- Openverse: only CC0 / public domain / CC BY" + (" / CC BY-SA" if s.get("photo_allow_sa") else "")
-            + " marked for commercial use; pictures tagged with people or\n"
+            + " marked for commercial use; pictures tagged with\n"
             "  logos are skipped. Openverse gathers licenses from other sites, so check the page for important uses.\n"
             "- Smithsonian Open Access: only media marked CC0.\n"
             "- The Met Open Access: only objects marked public domain (CC0).\n"
-            "CC0 and public domain cover copyright only; trademarks, people and some buildings can carry other\n"
-            "rights, which is why those are avoided.\n\n")
+            "- Pictures of children are never used.\n"
+            + ("People: pictures of identifiable people are used only to inform (who they are, what they did).\n"
+               "Their publicity / personality rights limit using them to sell or endorse something, so don't put\n"
+               "these pictures in thumbnails, ads or sponsor segments, and don't suggest the person backs you.\n"
+               if s.get("photo_people", True) else "Pictures of people were turned off.\n")
+            + "CC0 and public domain cover copyright only; trademarks and some buildings can carry other rights,\n"
+            "which is why those are avoided.\n\n")
     return head + ("\n".join(credits) if credits else "(no real pictures)") + "\n"
 
 
@@ -522,6 +528,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     commons.ALLOW_SA = bool(s.get("photo_allow_sa", False))
     from . import imagesources
     imagesources.ALLOW_SA = commons.ALLOW_SA
+    commons.ALLOW_PEOPLE = imagesources.ALLOW_PEOPLE = bool(s.get("photo_people", True))
     imagesources.SI_KEY = str(s.get("si_api_key", "") or "")
     for k in imagesources.ORDER:
         imagesources.ENABLED[k] = bool(s.get("src_" + k, True))

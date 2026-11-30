@@ -3,10 +3,11 @@ nothing good for a slide. Every result says where it came from and under which l
 and checked later (picture_licenses.txt, the description and the photo's corner credit).
 
 - NASA Image and Video Library: NASA pictures are generally not copyrighted. NASA's logos/insignia are
-  protected and pictures of identifiable people can't be used commercially, so those are skipped, as are
-  pictures whose description credits someone else or mentions copyright.
+  protected, so those are skipped, as are pictures whose description credits someone else or mentions
+  copyright. People (astronauts, scientists) may be shown informationally, never as an endorsement.
 - Openverse (WordPress): openly licensed pictures from Flickr and many other sites. Only public domain, CC0
-  and CC BY (CC BY-SA when allowed) with commercial use; pictures tagged with people or logos are skipped.
+  and CC BY (CC BY-SA when allowed) with commercial use; pictures tagged with logos are skipped.
+- Pictures of people can be turned off (Look tab); pictures of children are never used.
 - Smithsonian Open Access: CC0 media only (needs a free api.data.gov key). Smithsonian logos are excluded.
 - The Met Open Access: public-domain artworks (CC0).
 
@@ -24,6 +25,7 @@ NAMES = {"nasa": "NASA Image Library", "openverse": "Openverse", "smithsonian": 
 ENABLED = {"nasa": True, "openverse": True, "smithsonian": True, "met": True}  # set from the settings
 SI_KEY = ""          # api.data.gov key for the Smithsonian (free)
 ALLOW_SA = False     # mirrors commons.ALLOW_SA
+ALLOW_PEOPLE = True  # mirrors commons.ALLOW_PEOPLE
 
 PEOPLE = re.compile(r"\b(portrait|people|person|persons|man|men|woman|women|girl|girls|boy|boys|child|children|"
                     r"kid|kids|baby|face|faces|selfie|crowd|astronaut|astronauts|crew|crewmember|"
@@ -36,9 +38,14 @@ OTHER_OWNER = re.compile(r"(©|\(c\)\s*\d|copyright|courtesy of|all rights reser
                          r"getty|reuters|associated press|\bAP photo\b)", re.I)
 
 
+CHILDREN = re.compile(r"\b(child|children|kid|kids|baby|babies|infant|toddler|minor|minors|schoolgirl|schoolboy|"
+                      r"schoolchildren|teen|teens|teenager|teenagers|boy|boys|girl|girls|pupil|pupils)\b", re.I)
+
+
 def risky(*texts, people=True):
+    """Logos/brands always; children always; other people only when pictures of people are turned off."""
     t = " ".join(str(x or "") for x in texts)
-    return bool(BRANDS.search(t) or (people and PEOPLE.search(t)))
+    return bool(BRANDS.search(t) or CHILDREN.search(t) or (people and not ALLOW_PEOPLE and PEOPLE.search(t)))
 
 
 def enabled():
@@ -47,7 +54,7 @@ def enabled():
 
 def signature():
     """Changes when the source settings change (so cached picks are redone)."""
-    return ",".join(enabled()) + ("|sa" if ALLOW_SA else "")
+    return ",".join(enabled()) + ("|sa" if ALLOW_SA else "") + ("|ppl" if ALLOW_PEOPLE else "")
 
 
 def _short(t, n=70):
