@@ -202,8 +202,9 @@ def met(query, limit=12):
 SEARCH = {"nasa": nasa, "openverse": openverse, "smithsonian": smithsonian, "met": met}
 
 
-def search_all(query, log=None):
-    """Hits from the enabled extra sources, in order (NASA, Openverse, Smithsonian, The Met)."""
+def search_all(query, log=None, want=3):
+    """Hits from the enabled extra sources, in order (NASA, Openverse, Smithsonian, The Met), stopping once
+    there are `want` of them (want=0: ask every source)."""
     hits = []
     for k in enabled():
         try:
@@ -211,7 +212,7 @@ def search_all(query, log=None):
         except Exception as e:
             if log:
                 log(f"  {NAMES[k]} search failed for '{query}': {e.__class__.__name__}")
-        if len(hits) >= 3:
+        if want and len(hits) >= want:
             break
     return hits
 

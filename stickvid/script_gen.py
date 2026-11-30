@@ -74,7 +74,8 @@ def format_rules(fmt, speakers):
 
 
 PHOTO_RULE = (',\n                   "photo" — a REAL picture from Wikimedia Commons when it clearly helps (a place, map, '
-              'landmark, artifact, animal, machine, historical scene or diagram; never a photo of a person): '
+              'landmark, artifact, animal, machine, historical scene or diagram; a person only when the slide is about that '
+              'specific, well-known person): '
               '{"name": "photo", "query": "short search words", "label": "optional caption"}. Use on about one '
               'slide in four, never two in a row.')
 
@@ -556,16 +557,18 @@ def narration_only_section(llm, outline, idx, words, prev_tail, log=print, cance
 
 from .filler import PROMPT_RULE as FILLER_RULE, strip_filler  # noqa: E402
 
-ANALOGY_RULE = ("Explain the hardest idea in this section with one everyday analogy (\"a cell membrane works like a "
-                "nightclub bouncer\"), and make that slide's picture show the analogy itself.")
+ANALOGY_RULE = ("Explain the hardest idea in this section with one everyday analogy that you invent for THIS "
+                "topic (compare the idea to something from daily life: a kitchen, a road, a sports team, a "
+                "shop…); it must be about this video's subject, never a stock comparison from another subject. "
+                "Make that slide's picture show the analogy itself.")
 KINETIC_RULE = ("For the single most memorable line of a section, you may use a slide whose only visual is "
                 "{\"name\": \"kinetic\", \"label\": \"the line, max 12 words\"} (no figures): the words appear big "
                 "as they're spoken. At most one per section.")
 
-OPEN_QUESTION_RULE = ("This is the very start of the video. The FIRST slide is just one intriguing question about the "
-                      "subject that the video will answer (one sentence ending with '?', e.g. \"Why does ice float "
-                      "when almost every other solid sinks?\"). Its caption is that same question, and the figure "
-                      "uses the 'think' pose. The next slides start answering it.")
+OPEN_QUESTION_RULE = ("This is the very start of the video. The FIRST slide is just one intriguing question about "
+                      "THIS video's subject that the video will answer: one sentence ending with '?', about something "
+                      "surprising or counter-intuitive in this topic. Its caption is that same question, and the "
+                      "figure uses the 'think' pose. The next slides start answering it.")
 
 
 def recap_slide(llm, outline, slides, log=print, cancel=None):

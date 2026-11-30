@@ -38,7 +38,7 @@ DEFAULTS = {
     "smart_pacing": True,         # slower on key facts and answers, quicker transitions, a beat before reveals
     "pron_check": False,          # listen back with speech-to-text and flag misread words (needs faster-whisper)
     "pron_model": "small",        # Whisper size: base / small / medium
-    "review_pictures": False,     # show every real picture before rendering: keep / swap / remove
+    "review_pictures": True,      # show every real picture before rendering: keep / swap / pick another / remove
     "factcheck_mode": "fix",      # fact check: "fix" the lines it finds, or only "flag" them
     "photo_people": True,         # pictures of people allowed (informational use; never children, never thumbnails)
     "src_nasa": True,             # when Commons has nothing: NASA Image Library (public domain; no logos)
@@ -238,6 +238,23 @@ def swap_picture(item, s, out_dir):
                 tried=(item.get("tried") or []) + [page], action="keep")
 
 
+def picture_choices(query, s, out_dir, item=None, cancel=None):
+    """Up to 8 free pictures for a search (for the review window's 'More pictures'). Each comes back as a review
+    item for the same slide, ready to use."""
+    from . import commons
+    topic = (item or {}).get("topic", "")
+    found = commons.choices(query, os.path.join(out_dir, "photos", "choices"), topic, n=8, log=lambda m: None,
+                            cancel=cancel)
+    out = []
+    for c in found:
+        it = dict(item or {}, path=c["path"], credit=c["credit"], page=c["page"], short=c["short"],
+                  source=c["source"], caption=c["caption"] if s.get("photo_captions", True) else "",
+                  query=query, action="keep", relevance=c["relevance"])
+        it["tried"] = list((item or {}).get("tried") or []) + [c["page"]]
+        out.append(it)
+    return out
+
+
 def apply_review(slides, items, s):
     """Put the reviewed pictures back: kept/swapped ones replace the photo, removed ones are taken out."""
     drop = {}
@@ -245,6 +262,12 @@ def apply_review(slides, items, s):
         sl = slides[it["slide"]]
         props = sl.get("props") or []
         k = it["prop"]
+        if k < 0:  # a picture you added to a slide that had none
+            if it.get("action") != "remove" and it.get("path"):
+                sl["props"] = props + [{"name": "photo", "query": it.get("query", ""), "_path": it["path"],
+                                        "_credit": it["credit"], "_page": it.get("page", ""), "_auto": True,
+                                        "_caption": it.get("caption", "") if s.get("photo_captions", True) else ""}]
+            continue
         if k >= len(props):
             continue
         if it.get("action") == "remove":
@@ -582,10 +605,16 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     if s.get("real_pictures") and s.get("picture_amount", "some") == "lots":
         add_more_pictures(project, slides, s, out_dir, credits, log, check)
     if review_pictures and s.get("real_pictures"):
-        items = review_items(slides, project.get("topic") or project.get("title", ""))
-        if items:
+        from .commons import slide_busy, search_query
+        topic_ = project.get("topic") or project.get("title", "")
+        items = review_items(slides, topic_)
+        free = [{"slide": i, "prop": -1, "headline": sl.get("caption", ""), "narration": sl.get("narration", ""),
+                 "query": search_query(sl, topic_) or sl.get("caption", ""), "topic": topic_, "tried": []}
+                for i, sl in enumerate(slides) if not slide_busy(sl)]
+        if items or free:
             log(f"Waiting for you to review {len(items)} picture(s)…")
-            got = review_pictures(items, lambda it: swap_picture(it, s, out_dir))
+            got = review_pictures(items, lambda it: swap_picture(it, s, out_dir),
+                                  lambda q, it=None, cancel=None: picture_choices(q, s, out_dir, it, cancel), free)
             if got is None:
                 raise Cancelled()
             apply_review(slides, got, s)

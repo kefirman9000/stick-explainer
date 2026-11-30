@@ -197,6 +197,62 @@ def fetch_photo(query, folder, log=print, skip=(), topic=""):
     return None, None, None
 
 
+def _download_image(h, timeout=60):
+    """The picture for a hit (PIL image, at least 640x400), or None."""
+    from PIL import Image
+    import io
+    for u in h.get("urls") or [h["url"]]:
+        try:
+            r = requests.get(u, headers=UA, timeout=timeout)
+            if r.status_code != 200:
+                continue
+            im = Image.open(io.BytesIO(r.content)).convert("RGB")
+            if im.width >= 640 and im.height >= 400:
+                return im
+        except Exception:
+            continue
+    return None
+
+
+def choices(query, folder, topic="", n=8, log=print, skip=(), cancel=None):
+    """Several free pictures for a search, for you to choose from: every source that's switched on, best match
+    first. Each is downloaded (so it's ready to use) and comes back as
+    {"path", "credit", "page", "caption", "source", "relevance"}. Licenses are checked exactly as for automatic
+    pictures; how well each matches the words is only used for the order."""
+    from . import imagesources
+    imagesources.ALLOW_SA, imagesources.ALLOW_PEOPLE = ALLOW_SA, ALLOW_PEOPLE
+    skip = set(x for x in skip or () if x)
+    hits = []
+    try:
+        hits += search(query, limit=20)
+    except Exception as e:
+        log(f"  Wikimedia Commons search failed: {e.__class__.__name__}")
+    hits += imagesources.search_all(query, log, want=0)
+    seen, ranked = set(), []
+    for k, h in enumerate(hits):
+        if h["page"] in skip or h["page"] in seen:
+            continue
+        seen.add(h["page"])
+        ranked.append((relevance(h, query, topic), -k, h))
+    ranked.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    os.makedirs(folder, exist_ok=True)
+    out = []
+    for score, _, h in ranked:
+        if len(out) >= n or (cancel and cancel()):
+            break
+        im = _download_image(h, timeout=30)
+        if im is None:
+            continue
+        if max(im.size) > 2400:
+            im.thumbnail((2400, 2400))
+        path = os.path.join(folder, "pick_" + hashlib.sha1(h["page"].encode()).hexdigest()[:12] + ".jpg")
+        im.save(path, quality=92)
+        out.append({"path": path, "credit": h["credit"], "page": h["page"], "caption": h.get("caption", ""),
+                    "source": imagesources.source_of(h["credit"]) or "Wikimedia Commons",
+                    "short": short_credit(h["credit"]), "relevance": round(score, 2)})
+    return out
+
+
 # ---------------------------------------------------------------- pictures from a Wikipedia article
 SKIP_NAME = re.compile(r"(flag|logo|icon|symbol|coat[_ ]of[_ ]arms|emblem|seal[_ .]|signature|locator|location[_ ]map|"
                        r"\bmap\b|_map|map_|blank|wiki|commons-|question_book|edit-|ambox|padlock|stub|disambig|"
