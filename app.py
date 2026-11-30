@@ -372,9 +372,10 @@ class App(tk.Tk):
         o.pack(fill="x", pady=12)
         big = (theme.FAMILY, 11)
         ttk.Label(o, text="How long?", font=big).grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self.easy_len = tk.StringVar(value=f"{self.s.get('minutes', 10)} minutes")
-        ttk.Combobox(o, textvariable=self.easy_len, state="readonly", width=14, font=big,
-                     values=[f"{m} minutes" for m in (3, 5, 10, 15, 20, 30, 45, 60)]).grid(row=0, column=1,
+        m0 = int(self.s.get("minutes", 10) or 0)
+        self.easy_len = tk.StringVar(value=f"{m0} minutes" if m0 else self.AUTO_LEN)
+        ttk.Combobox(o, textvariable=self.easy_len, state="readonly", width=20, font=big,
+                     values=[self.AUTO_LEN] + [f"{m} minutes" for m in (3, 5, 10, 15, 20, 30, 45, 60)]).grid(row=0, column=1,
                                                                                          sticky="w")
         ttk.Label(o, text="Who talks?", font=big).grid(row=0, column=2, sticky="w", padx=(30, 8))
         self.easy_fmt = tk.StringVar(value="One narrator")
@@ -460,6 +461,13 @@ class App(tk.Tk):
         ttk.Label(f, text="That's it. The other tabs are optional, for editing slides, more voices and looks.\n"
                           "The first video takes longer: the AI writer and the voice download once.",
                   style="Sub.TLabel").pack(anchor="w", pady=(16, 0))
+
+    AUTO_LEN = "Auto (natural length)"
+
+    def _len_minutes(self):
+        """Minutes chosen on the Easy tab; 0 = Auto."""
+        v = self.easy_len.get()
+        return 0 if v == self.AUTO_LEN or not v[:1].isdigit() else int(v.split()[0])
 
     EASY_FILTERS = ["Best picks", "Women", "Men", "English (US)", "English (UK)", "Other languages",
                     "Premium & cloned", "All"]
@@ -689,7 +697,7 @@ class App(tk.Tk):
         v3 = picks[1] or next(v for v in ("kokoro:bf_emma", "kokoro:bm_george", "kokoro:af_nicole") if v not in (v1, v2))
         if lang != "English" and tts.voice_lang(v3, self.s) == "en":
             v3 = tts.LANGUAGE_VOICES.get(lang, (v1, v2))[0]
-        return {"minutes": int(self.easy_len.get().split()[0]), "duo": fmt != "narrator", "fmt": fmt,
+        return {"minutes": self._len_minutes(), "duo": fmt != "narrator", "fmt": fmt,
                 "voice": v1, "voice2": v2, "voice3": v3, "language": lang, "factcheck": self.fc_on.get(),
                 "thumb": self.easy_thumb.get(), "shorts": self.extras_on.get(), "upload": self.auto_up.get(),
                 "review": self.review_on.get(), "check_slides": self.cs_on.get()}
@@ -715,7 +723,8 @@ class App(tk.Tk):
         elif kind == "article":
             src = sources.from_pasted(text)
             topic = src["title"]
-        step(f"Step 2 of 3 — writing a {opts['minutes']}-minute script about “{topic[:60]}”…")
+        step(f"Step 2 of 3 — writing a {str(opts['minutes']) + '-minute' if opts['minutes'] else 'natural-length'} "
+             f"script about “{topic[:60]}”…")
         proj = script_gen.generate_project(llm, topic, opts["minutes"], settings.get("audience", "curious adults"),
                                            settings.get("tone", TONES[0]), "", log=self.log,
                                            progress=lambda p: prog(0.35 * p), cancel=cancel, source=src,
@@ -1382,15 +1391,24 @@ class App(tk.Tk):
         # -- shared options
         o = ttk.LabelFrame(f, text="Video", padding=8)
         o.pack(fill="x")
-        self.min_var = tk.IntVar(value=int(self.s["minutes"]))
+        self.min_var = tk.IntVar(value=int(self.s["minutes"]) or 10)
+        self.auto_len_on = tk.BooleanVar(value=not int(self.s["minutes"] or 0))
         self.aud_var = tk.StringVar(value=self.s["audience"])
         self.tone_var = tk.StringVar(value=self.s["tone"])
         self.extra_var = tk.StringVar()
         self.fmt_var = tk.StringVar(value=script_gen.FORMATS.get(self.s.get("format", "narrator")))
         self.host_vars = [tk.StringVar(value=n) for n in self.s.get("hosts", ["Narrator", "Sam", "Riley"])]
         ttk.Label(o, text="Length (min)").grid(row=0, column=0, sticky="w")
-        ttk.Spinbox(o, from_=1, to=120, textvariable=self.min_var, width=6).grid(row=0, column=1, sticky="w",
-                                                                                 padx=6)
+        lf = ttk.Frame(o)
+        lf.grid(row=0, column=1, sticky="w", padx=6)
+        sp_box = ttk.Spinbox(lf, from_=1, to=120, textvariable=self.min_var, width=6)
+        sp_box.pack(side="left")
+
+        def auto_toggle():
+            sp_box.configure(state="disabled" if self.auto_len_on.get() else "normal")
+        ttk.Checkbutton(lf, text="Auto (natural length)", variable=self.auto_len_on, command=auto_toggle).pack(
+            side="left", padx=(8, 0))
+        auto_toggle()
         ttk.Label(o, text="Format").grid(row=0, column=2, sticky="w", padx=(16, 0))
         ttk.Combobox(o, textvariable=self.fmt_var, values=list(script_gen.FORMATS.values()), state="readonly",
                      width=24).grid(row=0, column=3, sticky="w", padx=6)
@@ -1584,7 +1602,7 @@ class App(tk.Tk):
     def generate(self):
         cancel = self.cancel_flag.is_set
         mode = self.mode.get()
-        minutes = max(1, int(self.min_var.get() or 10))
+        minutes = 0 if self.auto_len_on.get() else max(1, int(self.min_var.get() or 10))
         fmt, hosts = self._hosts()
         aud, tone, extra = self.aud_var.get(), self.tone_var.get(), self.extra_var.get()
         lang, fc = self.lang_var.get(), self.fc_on.get()
@@ -3336,7 +3354,7 @@ class App(tk.Tk):
             except (tk.TclError, ValueError):
                 pass
         if hasattr(self, "easy_len"):
-            s.update(auto_upload=self.auto_up.get(), minutes=int(self.easy_len.get().split()[0]))
+            s.update(auto_upload=self.auto_up.get(), minutes=self._len_minutes())
         if hasattr(self, "music_label"):
             ml = self.music_label.get().strip()
             inv_sfx = {v: k for k, v in sfx.SFX_LEVELS.items()}
@@ -3357,7 +3375,8 @@ class App(tk.Tk):
                      if hasattr(self, "fact_mode_var") else self.s.get("factcheck_mode", "fix"))
             self.ollama_svc.url = self.ollama_url.get().strip().rstrip("/")
             s.update(ollama_model=self.model_var.get().strip(), ollama_url=self.ollama_url.get().strip(),
-                     minutes=int(self.min_var.get() or 10), audience=self.aud_var.get(), tone=self.tone_var.get())
+                     minutes=0 if self.auto_len_on.get() else int(self.min_var.get() or 10),
+                     audience=self.aud_var.get(), tone=self.tone_var.get())
 
     def preview_thumb(self):
         if not self.project:

@@ -403,8 +403,20 @@ def lang_rule(language):
             f"in {language}. Keep JSON keys and pose/prop names in English.\n")
 
 
+AUTO_MIN, AUTO_MAX = 3, 25  # range for "Auto" length (minutes)
+
+
+def auto_ceiling(source):
+    """With a source, Auto can't run longer than its material supports (~1 minute per 300 source words)."""
+    if not source:
+        return AUTO_MAX
+    return max(AUTO_MIN + 1, min(AUTO_MAX, round(src_mod.source_words(source) / 300)))
+
+
 def make_outline(llm, topic, minutes, audience, tone, extra, log=print, cancel=None, source=None, language=""):
-    n_sections = max(2, min(18, round(minutes / 2.5)))
+    """minutes=0: Auto — the writer decides how many sections and how long each needs."""
+    auto = not minutes
+    n_sections = max(2, min(18, round(minutes / 2.5))) if not auto else 0
     src_block = ""
     if source:
         src_block = (f"\nResearch source: \"{source['title']}\" ({src_mod.source_words(source)} words). Numbered "
@@ -412,9 +424,16 @@ def make_outline(llm, topic, minutes, audience, tone, extra, log=print, cancel=N
                      "source. For every section add \"source_sections\": the numbers of the source sections it "
                      "draws from. Pick the most interesting material for the length; skip trivia.\n")
     system = "You are an expert YouTube scriptwriter for long-form educational explainer videos. Reply with JSON only."
+    if auto:
+        hi = auto_ceiling(source)
+        length_line = (f"Length: natural — as long as this topic genuinely needs, between {AUTO_MIN} and {hi} "
+                       "minutes. Don't pad a small topic and don't rush a big one: a simple question can be 3-5 "
+                       "minutes, a rich history 15 or more. Only include sections with real, interesting material.")
+    else:
+        length_line = f"Length: about {minutes} minutes of narration (~{int(minutes * WORDS_PER_MIN)} words)."
     user = f"""Plan an informational video.
 Topic: {topic}
-Length: about {minutes} minutes of narration (~{int(minutes * WORDS_PER_MIN)} words).
+{length_line}
 Audience: {audience}
 Tone: {tone}
 {('Extra instructions: ' + extra) if extra else ''}
@@ -422,13 +441,16 @@ Tone: {tone}
 Return JSON: {{"title": "catchy YouTube title", "description": "2-3 sentence YouTube description",
 "title_options": ["3 different strong titles"], "thumbnail_text": "2-4 punchy words for the thumbnail",
 "thumbnail_options": ["3 different 2-4 word thumbnail texts"], "tags": ["8-15 YouTube tags"],
-"sections": [{{"title": "...", "summary": "what this section covers", "key_points": ["...", "..."]{', "source_sections": [0, 2]' if source else ''}}}]}}
-Use exactly {n_sections} sections. The first section is a hook/intro that sparks real curiosity about the subject.
+"sections": [{{"title": "...", "summary": "what this section covers", "key_points": ["...", "..."]{', "minutes": 1.5' if auto else ''}{', "source_sections": [0, 2]' if source else ''}}}]}}
+{('Choose the number of sections yourself (3 to 14). Give each section "minutes": how long it needs to explain '
+  'its key points well (0.5 to 4; the intro and the recap are short).') if auto else f'Use exactly {n_sections} sections.'} The first section is a hook/intro that sparks real curiosity about the subject.
 The last section is a short recap with a closing thought. Points must be factual and specific; no filler."""
     data = llm.chat_json(system, user, log=log, cancel=cancel)
     secs = [s for s in data.get("sections", []) if isinstance(s, dict) and s.get("title")]
     if not secs:
         raise OllamaError("Outline had no sections")
+    if auto and len(secs) > 14:
+        secs = secs[:13] + secs[-1:]
     tags = data.get("tags") if isinstance(data.get("tags"), list) else []
     def strs(v, n=40):
         return [str(x).strip()[:n] for x in v if str(x).strip()] if isinstance(v, list) else []
@@ -625,6 +647,30 @@ Return JSON: {{"slides": [ ... exactly {len(part)} slides in the same order ... 
     return out
 
 
+def section_words(outline, minutes, source=None):
+    """Words for each section. Fixed length: shared out (intro and recap a bit shorter). Auto: what the writer
+    said each section needs, kept within the Auto range."""
+    secs = outline["sections"]
+    n = len(secs)
+    weights = [0.7 if i in (0, n - 1) else 1.0 for i in range(n)]
+    if minutes:
+        total = minutes * WORDS_PER_MIN
+        return [int(total * w / sum(weights)) for w in weights]
+    est = []
+    for i, s in enumerate(secs):
+        try:
+            m = float(s.get("minutes"))
+        except (TypeError, ValueError):
+            m = 0
+        if not (0.2 <= m <= 6):
+            m = 0.8 if i in (0, n - 1) else 1.8  # no estimate: a typical section
+        est.append(m)
+    total = sum(est)
+    lo, hi = AUTO_MIN, auto_ceiling(source)
+    k = min(1.0, hi / total) if total > hi else (lo / total if total < lo else 1.0)
+    return [max(60, int(m * k * WORDS_PER_MIN)) for m in est]
+
+
 def generate_project(llm, topic, minutes=10, audience="curious adults", tone="friendly, clear, a little funny",
                      extra="", log=print, progress=None, cancel=None, source=None, fmt="narrator",
                      speakers=("Narrator",), language="English", factcheck=True, photos=True, lessons="", fact_mode="fix",
@@ -646,14 +692,15 @@ def generate_project(llm, topic, minutes=10, audience="curious adults", tone="fr
             raise OllamaError("Cancelled")
     n = len(outline["sections"])
     log(f"Title: {outline['title']}  ({n} sections)")
-    total_words = minutes * WORDS_PER_MIN
+    plan = section_words(outline, minutes, source)
+    if not minutes:
+        log(f"Auto length: about {sum(plan) / WORDS_PER_MIN:.0f} minutes — "
+            + ", ".join(f"{s['title'][:24]} {w / WORDS_PER_MIN:.1f}" for s, w in zip(outline["sections"], plan)))
     slides = []
     for i, sec in enumerate(outline["sections"]):
         if cancel and cancel():
             raise OllamaError("Cancelled")
-        share = total_words / n * (0.7 if i in (0, n - 1) else 1.0)
-        share = int(share * (total_words / sum(total_words / n * (0.7 if k in (0, n - 1) else 1.0)
-                                               for k in range(n))))
+        share = plan[i]
         log(f"Writing section {i + 1}/{n}: {sec['title']} (~{share} words)")
         prev_tail = slides[-1]["narration"][-200:] if slides else ""
         sec_slides = write_section(llm, outline, i, share, tone, prev_tail, log=log, cancel=cancel,
