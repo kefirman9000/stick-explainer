@@ -449,6 +449,8 @@ class App(tk.Tk):
         ql.pack(side="left", padx=6)
         ql.bind("<Button-1>", lambda e: self.nb.select(self.tab_batch))
         self.easy_open = ttk.Button(b, text="📂  Open my video", command=self.open_output)
+        self.easy_desc = ttk.Button(b, text="📝  YouTube description", command=self.open_description)
+        self.easy_desc.pack(side="left", padx=(10, 0))
         self.easy_step = tk.StringVar(value="")
         ttk.Label(f, textvariable=self.easy_step, font=(theme.FAMILY, 12)).pack(anchor="w", pady=(4, 4))
         self.easy_bar = ttk.Progressbar(f, mode="determinate", maximum=1000)
@@ -802,13 +804,18 @@ class App(tk.Tk):
         self.destroy()
         updater.restart()
 
-    def open_description(self):
+    def open_description(self, proj=None, folder=None):
         """YouTube description: hook, what you'll learn, chapters, your links, credits, hashtags."""
         from stickvid import describe
-        if not self.project:
-            messagebox.showinfo("Description", "Make or open a project first.")
+        if proj is None and getattr(self, "last_result", None) and self.last_result.get("project") \
+                and self.last_result.get("folder") == self.project_dir:
+            proj, folder = self.last_result["project"], self.last_result["folder"]
+        proj = proj or self.project
+        if not proj:
+            messagebox.showinfo("Description", "Make a video first (or open a project) — then the YouTube "
+                                               "description with chapters, credits and hashtags is here.")
             return
-        proj, folder = self.project, self.project_dir or ""
+        folder = folder or self.project_dir or ""
         win = tk.Toplevel(self)
         win.title(f"YouTube description — {proj.get('title', '')}")
         win.geometry(self._scaled(900, 720))
@@ -1277,8 +1284,9 @@ class App(tk.Tk):
             self.project_dir = res["folder"]
             self.last_result = res
             extra = f"  Uploaded: {res['links'][0]}" if res.get("links") else ""
-            self.easy_step.set(f"✅ Done! Your {fmt_ts(res['duration'])} video is ready.{extra}")
-            self.easy_open.pack(side="left", padx=10)
+            self.easy_step.set(f"✅ Done! Your {fmt_ts(res['duration'])} video is ready.{extra}  "
+                               "The YouTube description (title, chapters, credits, hashtags) is under 📝.")
+            self.easy_open.pack(side="left", padx=10, before=self.easy_desc)
             if res.get("related"):
                 self._show_related(res["related"])
             if any(it.get("status") == "waiting" for it in self.batch_items):

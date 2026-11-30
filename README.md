@@ -22,7 +22,7 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
   - **Voice cloning (Chatterbox):** clone any voice from a 10-20 second sample. This is optional and experimental.
   - **Narrator styles:** Natural, Documentary, Lecture, Energetic YouTuber, Calm and Dramatic. Each sets the pace and pauses, and premium voices also change how they perform.
   - **▶ Preview** any voice or any slide.
-- **Output:** a 1080p MP4 (NVIDIA NVENC when available), an `.srt` subtitle file (or subtitles burned into the video), even loudness at -16 LUFS, optional background music, and `youtube_description.txt` with chapters and the source credit.
+- **Output:** a 1080p MP4 (NVIDIA NVENC when available), an `.srt` subtitle file (or subtitles burned into the video), even loudness at -16 LUFS, optional background music, and `youtube_description.txt` with chapters and the source credit. On the ★ Easy tab, **📝 YouTube description** (next to *Open my video*) opens it to edit, set hashtags and copy.
 - **Editing:** edit any slide's narration, caption, speaker or scene before rendering. Re-renders only redo the slides you changed.
 - **Animated stick figures:** they blink, their mouths move with the voice, and they gesture while talking.
 - **Extras for every video:** a 1280×720 thumbnail, plus up to 10 vertical **Shorts** (under 60 seconds, with big captions) cut from the strongest moments.
