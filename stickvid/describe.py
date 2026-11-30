@@ -103,6 +103,8 @@ def compose(project, opts=None, chapters=(), credits=()):
         parts.append(o["desc_cta"].strip())
     if o["desc_footer"].strip():
         parts.append(o["desc_footer"].strip())
+    if project.get("music_credit"):
+        parts.append(project["music_credit"])
     if o["desc_credits"] and credits:
         parts.append("Image credits\n" + "\n".join(credits))
     tags = hashtags_for(project, o["desc_hashtags"])

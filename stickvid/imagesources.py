@@ -90,7 +90,7 @@ def nasa(query, limit=20):
         urls = [base + "~large.jpg", base + "~orig.jpg", base + "~medium.jpg"] + ([thumb] if thumb else [])
         center = d.get("center") or ""
         who = "NASA" + (f" {center}" if center and center.upper() not in ("HQ",) else "")
-        out.append({"title": nid, "url": urls[0], "urls": urls,
+        out.append({"title": nid, "url": urls[0], "urls": urls, "about": f"{title} {desc[:400]} {kws}",
                     "page": f"https://images.nasa.gov/details/{nid}", "license": "Public domain (NASA)",
                     "credit": f"{who}, public domain, via NASA Image Library", "caption": _short(title),
                     "source": "nasa"})
@@ -128,6 +128,7 @@ def openverse(query, limit=20):
         creator = _name(h.get("creator") or "Unknown author")
         lic_txt = "public domain" if code == "pdm" else label
         out.append({"title": h.get("id", ""), "url": h.get("url"), "urls": [h.get("url")],
+                    "about": f"{h.get('title') or ''} {tags}",
                     "page": h.get("foreign_landing_url") or "", "license": label,
                     "credit": f"{creator}, {lic_txt}, via Openverse ({provider})" if provider else
                               f"{creator}, {lic_txt}, via Openverse",
@@ -157,7 +158,7 @@ def smithsonian(query, limit=20):
             if not base:
                 continue
             urls = [base + ("&" if "?" in base else "?") + "max=1600", base]
-            out.append({"title": m.get("idsId") or row.get("id", ""), "url": urls[0], "urls": urls,
+            out.append({"title": m.get("idsId") or row.get("id", ""), "url": urls[0], "urls": urls, "about": title,
                         "page": dn.get("record_link") or dn.get("guid") or "", "license": "CC0",
                         "credit": f"{_name(unit)}, CC0, via Smithsonian Open Access", "caption": _short(title),
                         "source": "smithsonian"})
@@ -189,6 +190,8 @@ def met(query, limit=12):
         urls = [u for u in (o.get("primaryImage"), o.get("primaryImageSmall")) if u]
         who = artist or "The Metropolitan Museum of Art"
         out.append({"title": f"met-{oid}", "url": urls[0], "urls": urls, "page": o.get("objectURL") or "",
+                    "about": f"{o.get('title') or ''} {o.get('objectName') or ''} {o.get('culture') or ''} "
+                             f"{' '.join(t.get('term', '') for t in o.get('tags') or [] if isinstance(t, dict))}",
                     "license": "Public domain (CC0)", "credit": f"{who}, public domain, via The Met Open Access",
                     "caption": cap, "source": "met"})
         if len(out) >= 4:

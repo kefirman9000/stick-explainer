@@ -537,7 +537,10 @@ class App(tk.Tk):
         return self.EASY_PARTNER.get(v1) or ("kokoro:am_michael" if base[1:2] == "f" else "kokoro:af_heart")
 
     def _music_choices(self):
+        from stickvid import studiolab
         ch = {"No music": ""}
+        ch["🎹 Studio Lab · Auto (fits the topic)"] = "studiolab:auto"
+        ch.update({f"🎹 Studio Lab · {v[0]}": "studiolab:" + k for k, v in studiolab.PRESETS.items()})
         ch.update({label: "builtin:" + k for k, label in sfx.MUSIC_TRACKS.items()})
         return ch
 
@@ -2557,6 +2560,8 @@ class App(tk.Tk):
         ttk.Checkbutton(xf, text="Make Shorts:", variable=self.shorts_on).pack(side="left", padx=(16, 4))
         ttk.Spinbox(xf, from_=1, to=10, textvariable=self.shorts_n, width=4).pack(side="left")
 
+        self._build_studiolab_box(f)
+
         y = ttk.LabelFrame(f, text="YouTube", padding=10)
         y.pack(fill="x", pady=(10, 0))
         ttk.Label(y, text="Google OAuth client file").pack(side="left")
@@ -2588,11 +2593,62 @@ class App(tk.Tk):
                               background=theme.LOG_BG, foreground="#d6d9e6", insertbackground="#d6d9e6", highlightthickness=0)
         self.logbox.pack(fill="both", expand=True)
 
+    def _build_studiolab_box(self, f):
+        """Where Studio Lab is, for the 🎹 Studio Lab music choices."""
+        from stickvid import studiolab
+        sl = ttk.LabelFrame(f, text="🎹 Studio Lab music — new, original music for every video (pick a 🎹 Studio "
+                                    "Lab track above)", padding=10)
+        sl.pack(fill="x", pady=(10, 0))
+        self.sl_path = tk.StringVar(value=self.s.get("studiolab_path", ""))
+        self.sl_credit = tk.BooleanVar(value=self.s.get("studiolab_credit", True))
+        self.sl_status = tk.StringVar()
+        r = ttk.Frame(sl)
+        r.pack(fill="x")
+        ttk.Label(r, text="Studio Lab folder").pack(side="left")
+        ttk.Entry(r, textvariable=self.sl_path, width=60).pack(side="left", padx=6)
+
+        def browse():
+            d = filedialog.askdirectory(title="The Studio Lab folder (the one with studiolab.py)")
+            if d:
+                self.sl_path.set(d)
+                refresh()
+        ttk.Button(r, text="Browse…", command=browse).pack(side="left")
+        ttk.Button(r, text="Find it", command=lambda: (self.sl_path.set(studiolab.find("")), refresh())).pack(
+            side="left", padx=4)
+        ttk.Label(sl, textvariable=self.sl_status, foreground=theme.MUTED, wraplength=1100, justify="left").pack(
+            anchor="w", pady=(4, 0))
+        ttk.Checkbutton(sl, text="Add “Music: original … made with Studio Lab” to the YouTube description",
+                        variable=self.sl_credit).pack(anchor="w")
+
+        def refresh(*a):
+            d = studiolab.find(self.sl_path.get().strip())
+            if d:
+                py = studiolab.python_for(d)[0]
+                own = "its own Python" if "runtime" in py else "Python at " + py
+                self.sl_status.set(f"✓ Found Studio Lab in {d} (runs with {own}). The lead melody is left out "
+                                   "under narration, and long videos get a few tracks joined with crossfades. "
+                                   "About 1-2 minutes to make the music for a 10-minute video.")
+            else:
+                self.sl_status.set("Studio Lab not found. Install it (github.com/kefirman9000/studio-lab) or point "
+                                   "to its folder. Until then the 🎹 choices fall back to the built-in music.")
+        refresh()
+
     def preview_music(self):
         v = self.music_choices.get(self.music_label.get(), self.music_label.get())
         if not v:
             return
-        if v.startswith("builtin:"):
+        if v.startswith("studiolab:"):
+            from stickvid import studiolab
+            d = studiolab.find(self.sl_path.get().strip() if hasattr(self, "sl_path") else "")
+            if not d:
+                messagebox.showinfo("Studio Lab", "Studio Lab wasn't found — set its folder in the Render tab.")
+                return
+            key = studiolab.choose(v.split(":", 1)[1], (self.project or {}).get("title", ""))
+            tmp = os.path.join(tempfile.gettempdir(), "stick_studiolab_preview")
+            os.makedirs(tmp, exist_ok=True)
+            self.log("Making a short Studio Lab sample (about 20 seconds)…")
+            self.run_side(lambda: studiolab.generate(d, key, 45, tmp, 7, self.log), lambda p: play_wav(p))
+        elif v.startswith("builtin:"):
             out = os.path.join(tempfile.gettempdir(), f"stick_music_{v[8:]}.wav")
             self.run_side(lambda: sfx.make_music(v[8:], 12, out), lambda p: play_wav(p))
         elif v.lower().endswith(".wav"):
@@ -3287,6 +3343,9 @@ class App(tk.Tk):
             s.update(sfx=inv_sfx.get(self.sfx_label.get(), "subtle"), make_thumbnail=self.thumb_on.get(),
                      make_shorts=self.shorts_on.get(), shorts_count=int(self.shorts_n.get() or 3),
                      yt_client_secret=self.yt_secret.get().strip(), yt_privacy=self.yt_privacy.get())
+            if hasattr(self, "sl_path"):
+                s["studiolab_path"] = self.sl_path.get().strip()
+                s["studiolab_credit"] = bool(self.sl_credit.get())
             s.update(music_path=self.music_choices.get(ml, ml), music_volume=round(float(self.music_vol.get()), 3),
                      burn_subtitles=self.burn_on.get(), normalize_audio=self.norm_on.get(),
                      encoder=self.enc_var.get())

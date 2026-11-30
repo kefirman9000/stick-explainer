@@ -54,6 +54,8 @@ DEFAULTS = {
     "emphasis": True, "analogies": True, "recap": True, "kinetic": True,
     "pause_after": 0.45, "fade": 0.25, "slow_zoom": False, "encoder": "auto",
     "music_path": "", "music_volume": 0.10, "burn_subtitles": False,
+    "studiolab_path": "",         # Studio Lab folder ('' = look in the usual places); music_path "studiolab:<style>"
+    "studiolab_credit": True,     # "Music: original … made with Studio Lab" line in the description
     "comfy_url": "http://127.0.0.1:8188", "comfy_workflow": "",
     "animate": True,             # blink, lip movement, gestures
     "sfx": "subtle",             # off | subtle | more
@@ -204,7 +206,7 @@ def picture_credits(slides):
     return out
 
 
-def review_items(slides):
+def review_items(slides, topic=""):
     """The real pictures, for the review window."""
     from .commons import short_credit
     from .imagesources import source_of
@@ -215,7 +217,7 @@ def review_items(slides):
                       "path": p["_path"], "credit": p.get("_credit", ""), "short": short_credit(p.get("_credit", "")),
                       "source": source_of(p.get("_credit", "")) or "Wikimedia Commons", "page": p.get("_page", ""),
                       "caption": p.get("_caption", ""), "query": p.get("_search") or p.get("query", ""),
-                      "tried": [p.get("_page", "")], "action": "keep"})
+                      "tried": [p.get("_page", "")], "action": "keep", "topic": topic})
     return items
 
 
@@ -226,7 +228,7 @@ def swap_picture(item, s, out_dir):
     if not q or re.match(r"(?i)^file:", q):
         return None
     path, credit, page = commons.fetch_photo(q, os.path.join(out_dir, "photos"), lambda m: None,
-                                             skip=[x for x in item.get("tried") or [] if x])
+                                             skip=[x for x in item.get("tried") or [] if x], topic=item.get("topic", ""))
     if not path:
         return None
     from .imagesources import source_of
@@ -254,6 +256,31 @@ def apply_review(slides, items, s):
                      _caption=it.get("caption", "") if s.get("photo_captions", True) else "")
     for i, ks in drop.items():
         slides[i]["props"] = [p for k, p in enumerate(slides[i].get("props") or []) if k not in ks]
+
+
+def studiolab_music(project, s, total, out_dir, log=print, check=None):
+    """Original background music from Studio Lab, long enough for the whole video. Falls back to the built-in
+    music if Studio Lab isn't found or fails, so the video is still made."""
+    from . import studiolab
+    preset = str(s.get("music_path")).split(":", 1)[1] or studiolab.AUTO
+    folder = studiolab.find(s.get("studiolab_path", ""))
+    project.pop("music_credit", None)
+    try:
+        if not folder:
+            raise RuntimeError("Studio Lab wasn't found — choose its folder in the Render tab")
+        path, line = studiolab.music_for_video(folder, preset, total, out_dir, project.get("title", ""), log,
+                                               (lambda: check() or False) if check else None)
+        if s.get("studiolab_credit", True):
+            project["music_credit"] = line
+        return path
+    except Cancelled:
+        raise
+    except Exception as e:
+        log(f"Studio Lab music skipped ({str(e).splitlines()[0][:160]}) — using the built-in music instead")
+        path = os.path.join(out_dir, "music_calm.wav")
+        if not os.path.isfile(path) or wav_duration(path) < total:
+            sfx.make_music(next(iter(sfx.MUSIC_TRACKS)), total + 2, path)
+        return path
 
 
 def pronunciation_pass(slides, wavs, s, out_dir, log=print, check=None):
@@ -329,7 +356,7 @@ def add_more_pictures(project, slides, s, out_dir, credits, log=print, check=Non
             continue
         if check:
             check()
-        path, credit, page = commons.fetch_photo(q, os.path.join(out_dir, "photos"), lambda m: None)
+        path, credit, page = commons.fetch_photo(q, os.path.join(out_dir, "photos"), lambda m: None, topic=topic)
         if not path:
             continue
         sl["props"] = [{"name": "photo", "query": q, "_path": path, "_credit": credit, "_auto": True, "_page": page,
@@ -540,7 +567,8 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
             if p.get("name") == "photo" and p.get("query") and not p.get("_path"):
                 check()
                 from .commons import fetch_photo
-                path, credit, page = fetch_photo(p["query"], os.path.join(out_dir, "photos"), log)
+                path, credit, page = fetch_photo(p["query"], os.path.join(out_dir, "photos"), log,
+                                                 topic=project.get("topic") or project.get("title", ""))
                 if path:
                     p["_path"], p["_credit"], p["_page"] = path, credit, page
                     if not p.get("label") and s.get("photo_captions", True):
@@ -554,7 +582,7 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     if s.get("real_pictures") and s.get("picture_amount", "some") == "lots":
         add_more_pictures(project, slides, s, out_dir, credits, log, check)
     if review_pictures and s.get("real_pictures"):
-        items = review_items(slides)
+        items = review_items(slides, project.get("topic") or project.get("title", ""))
         if items:
             log(f"Waiting for you to review {len(items)} picture(s)…")
             got = review_pictures(items, lambda it: swap_picture(it, s, out_dir))
@@ -784,6 +812,9 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     for name, lines in (("chapters.txt", chap_lines), ("credits.txt", credits)):  # for the Description window
         with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + ("\n" if lines else ""))
+    studio_music = ""
+    if str(s.get("music_path") or "").startswith("studiolab:"):
+        studio_music = studiolab_music(project, s, total, out_dir, log, check)
     with open(os.path.join(out_dir, "youtube_description.txt"), "w", encoding="utf-8") as f:
         f.write(compose(project, s, chap_lines, credits))
 
@@ -799,6 +830,8 @@ def render_project(project, settings, out_dir, log=print, progress=None, cancel=
     final_name = title_slug(project.get("title")) + ".mp4"
     final = os.path.join(out_dir, final_name)
     music = s.get("music_path") or ""
+    if music.startswith("studiolab:"):
+        music = studio_music
     if music.startswith("builtin:"):
         track = music.split(":", 1)[1]
         music = os.path.join(out_dir, f"music_{track}.wav")

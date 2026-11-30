@@ -128,16 +128,18 @@ def search(query, limit=12):
         if (ii.get("width") or 0) < 640 or (ii.get("height") or 0) < 400:
             continue
         credit = credit_line(meta, lic)
+        about = " ".join([p.get("title", "")] + [_strip((meta.get(k) or {}).get("value", ""))[:400]
+                                                 for k in ("ObjectName", "ImageDescription", "Categories")])
         out.append({"title": p.get("title", ""), "url": ii.get("thumburl") or ii.get("url"),
                     "page": ii.get("descriptionurl", ""), "credit": credit, "license": lic,
-                    "caption": caption_from(meta, p.get("title", ""))})
+                    "caption": caption_from(meta, p.get("title", "")), "about": about})
     return out
 
 
 LAST_CAPTION = {}  # query -> caption of the picture fetch_photo picked
 
 
-def fetch_photo(query, folder, log=print, skip=()):
+def fetch_photo(query, folder, log=print, skip=(), topic=""):
     """Download the best match for a query. Returns (path, credit, page url) or (None, None, None).
     The picture's caption is in LAST_CAPTION[query]. skip: page urls not to use (for 'swap')."""
     skip = set(x for x in skip or () if x)
@@ -145,7 +147,7 @@ def fetch_photo(query, folder, log=print, skip=()):
     from . import imagesources
     imagesources.ALLOW_SA = ALLOW_SA
     imagesources.ALLOW_PEOPLE = ALLOW_PEOPLE
-    key = hashlib.sha1((query.lower() + ("|sa" if ALLOW_SA else "") + ("|ppl" if ALLOW_PEOPLE else "") + "|"
+    key = hashlib.sha1((query.lower() + "|rel2" + ("|sa" if ALLOW_SA else "") + ("|ppl" if ALLOW_PEOPLE else "") + "|"
                         + imagesources.signature()
                         + ("|skip:" + "|".join(sorted(skip)) if skip else "")).encode()).hexdigest()[:12]
     meta_path = os.path.join(folder, key + ".txt")
@@ -155,12 +157,14 @@ def fetch_photo(query, folder, log=print, skip=()):
         LAST_CAPTION[query] = cap
         return img_path, credit, page
     try:
-        hits = [h for h in search(query) if h["page"] not in skip][:3]
+        hits = relevant([h for h in search(query) if h["page"] not in skip], query, topic)[:3]
     except Exception as e:
         log(f"  Wikimedia Commons search failed for '{query}': {e.__class__.__name__}")
         hits = []
     if not hits:  # nothing free on Commons: NASA, Openverse, Smithsonian, The Met (whichever are on)
-        hits = [h for h in imagesources.search_all(query, log) if h["page"] not in skip][:4]
+        hits = relevant([h for h in imagesources.search_all(query, log) if h["page"] not in skip], query, topic)[:4]
+    if not hits:
+        log(f"  no picture clearly about '{query}' — that slide stays drawn")
     from PIL import Image
     import io
     for h in hits:
@@ -302,14 +306,101 @@ def slide_busy(sl):
                for p in sl.get("props") or [] if isinstance(p, dict))
 
 
+# headline words that say nothing about what a picture should show
+ABSTRACT = set("""why how what really actually truly matters matter secret secrets truth surprising surprise
+quietly simply basically huge tiny little biggest small large great better best worst good bad real reason reasons
+thing things stuff way ways power rise fall future past today history story stories part parts step steps
+fact facts myth myths answer question idea ideas problem problems change changes first last next final
+important strange weird amazing incredible famous hidden lost begins beginning ending start finally inside
+behind beyond together everything nothing something someone everyone people time times years year days
+means mean makes make made works work working using used uses keep keeps getting gets lets look looks
+everywhere anywhere nowhere trouble troubles happened happens happen rises rising rose falls falling comes
+coming goes going gone worse more less enough again still even ever never always often almost around
+meet meeting introducing intro introduction welcome meanwhile""".split())
+_SHORT = set("""the and for are was its his her one two new old but not you all any can had has him how man may now
+our out own say she too use who why yes yet get got let put see set way day big top end try ask""".split())
+
+
+def _terms(text):
+    return [w for w in re.findall(r"[A-Za-z][A-Za-z'-]{2,}", text or "")
+            if w.lower() not in STOP and w.lower() not in ABSTRACT and w.lower() not in _SHORT]
+
+
+def _proper(text):
+    """Names and places in running text: capitalised words that don't just start a sentence (a capitalised
+    first word counts only if it also appears capitalised later, or isn't an everyday word)."""
+    out = []
+    for sent in re.split(r"(?<=[.!?])\s+", text or ""):
+        words = [re.sub(r"['’]s$", "", w) for w in re.findall(r"[A-Za-z][A-Za-z'’-]+", sent)]
+        run = []
+        for k, w in enumerate(words + [""]):
+            low = w.lower()
+            ok = w[:1].isupper() and len(w) > 2 and low not in STOP and low not in ABSTRACT and low not in (
+                "the", "this", "that", "but", "and", "so", "now", "here", "then", "in", "on", "at", "it", "its",
+                "they", "we", "you", "he", "she", "our", "his", "her", "their", "what", "when", "why", "how",
+                "your", "my", "us", "them", "if", "as", "for", "with", "imagine", "picture", "think", "yes", "no")
+            if ok and k == 0 and low in _COMMONISH:
+                ok = False
+            if ok:
+                run.append(w)
+            else:
+                if run:
+                    out.append(" ".join(run))
+                run = []
+    return out
+
+
+_COMMONISH = set("""after before during since while because although however later today some many most each
+every both other another first second last next once there these those""".split())
+
+
 def search_query(slide, topic):
-    """A picture search for a plain slide: its headline's key words plus the video's topic."""
-    cap = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", slide.get("caption") or "") if w.lower() not in STOP]
-    top = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]{3,}", topic or "") if w.lower() not in STOP]
-    if not cap:
+    """A picture search for a plain slide: the most concrete thing it's about (a name or place from the headline or
+    narration, else the headline's concrete words), plus the video's topic. '' when there's nothing concrete —
+    then the slide stays drawn instead of getting a random picture."""
+    cap, nar = slide.get("caption") or "", slide.get("narration") or ""
+    top = _terms(topic)[:2]
+    tl = {x.lower() for x in top} | {_stem(x) for x in top}
+    words = [w for w in _terms(cap) if w.lower() not in tl and _stem(w) not in tl]
+    subject = " ".join(words[:3])  # the headline's concrete words first ("Red Spot", "Aqueducts")
+    if not subject:  # an abstract headline ("Why It Matters"): a name or place from the narration
+        for p in _proper(nar):
+            if p.lower() not in tl and _stem(p) not in tl and p.lower() not in (topic or "").lower():
+                subject = p
+                break
+    if not subject:
         return ""
-    words = list(dict.fromkeys(cap[:3] + [w for w in top[:2] if w.lower() not in {c.lower() for c in cap}]))
-    return " ".join(words)
+    extra = [w for w in top if w.lower() not in subject.lower()]
+    return " ".join([subject] + extra[:1])
+
+
+def _stem(w):
+    w = w.lower()
+    for suf in ("ies", "es", "s", "ing", "ed", "al", "an", "ian"):
+        if len(w) > len(suf) + 3 and w.endswith(suf):
+            return w[:-len(suf)]
+    return w
+
+
+def relevance(hit, query, topic=""):
+    """How clearly a found picture is about the search: subject words found in its title, description and
+    categories count most; topic words add a little. 0 = not about it."""
+    about = " ".join(str(hit.get(k) or "") for k in ("about", "title", "caption"))
+    have = {_stem(w) for w in re.findall(r"[A-Za-z]{3,}", about)}
+    tw = {_stem(w) for w in _terms(topic)}
+    q = [_stem(w) for w in re.findall(r"[A-Za-z]{3,}", query or "") if w.lower() not in STOP]
+    subj = [w for w in q if w not in tw] or q
+    hit_subj = sum(1 for w in subj if w in have)
+    if not hit_subj:
+        return 0.0
+    return hit_subj / len(subj) + 0.3 * sum(1 for w in tw if w in have)
+
+
+def relevant(hits, query, topic=""):
+    """Hits that are clearly about the search, best first (ties keep the search engine's order)."""
+    scored = [(relevance(h, query, topic), -k, h) for k, h in enumerate(hits)]
+    need = 0.5 if len(re.findall(r"[A-Za-z]{3,}", query or "")) > 1 else 0.99
+    return [h for s, _, h in sorted(scored, key=lambda x: (x[0], x[1]), reverse=True) if s >= need]
 
 
 def assign(slides, images, max_share=3):
@@ -320,17 +411,20 @@ def assign(slides, images, max_share=3):
     from .diagrams import resolve
 
     busy = slide_busy
-    sw = [_words(f"{s.get('caption', '')} {s.get('narration', '')}") for s in slides]
+    sw = [{_stem(w) for w in _words(f"{s.get('caption', '')} {s.get('narration', '')}")} for s in slides]
     pairs = []
     for k, img in enumerate(images):
-        iw = _words(img["words"])
+        iw = {_stem(w) for w in _words(img["words"]) if w not in ABSTRACT}
         for i, words in enumerate(sw):
             if busy(slides[i]):
                 continue
-            score = len(iw & words)
+            common = iw & words
+            capw = {_stem(w) for w in _words(slides[i].get("caption", ""))}
+            # a long / specific shared word counts fully, a short everyday one only half; headline words double
+            score = sum((1.0 if len(w) >= 6 else 0.5) * (2 if w in capw else 1) for w in common)
             if img.get("lead") and i < 4:
                 score += 1.5  # the article's main picture belongs near the start
-            if score >= 1:
+            if score >= 2:
                 pairs.append((score, -i, i, k))
     pairs.sort(reverse=True)
     cap = max(1, len(slides) // max(1, max_share))
