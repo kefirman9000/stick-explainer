@@ -583,6 +583,37 @@ class ChatterboxTTS:
                        out_path, self.model.sr)
 
 
+class MynahTTS:
+    """Your own cloned voices from Mynah (it runs the voice engine; this just asks it to speak)."""
+
+    def __init__(self, voice, style_key, speed=1.0, log=print, smart=True, lang="en", emphasis=True):
+        from . import mynah_client
+        self.mc, self.voice, self.log, self.smart, self.lang, self.emphasis = mynah_client, voice, log, smart, lang, emphasis
+        self.pause_k = style(style_key)["pause"]
+        _, sty = style(style_key)["el"]
+        self.mstyle = mynah_client.style_for(0.35 + sty * 0.6)
+        self.speed = float(speed)
+        self.ready = False
+
+    def synth(self, text, out_path):
+        if not self.ready:
+            self.mc.ensure_running(self.log)
+            self.ready = True
+        plan = reading_plan(text, self.lang, self.smart, self.pause_k, 1.0, 280, emphasis=self.emphasis)
+        return _render(plan, lambda t, k=1.0: self.mc.speak(t, self.voice, self.mstyle, self.speed * k),
+                       out_path, 24000, self.log)
+
+
+def mynah_voice_choices():
+    """Your Mynah voices (if Mynah is installed), for the voice list."""
+    try:
+        from . import mynah_client
+        names = mynah_client.voices()
+    except Exception:  # noqa: BLE001
+        return []
+    return [(f"mynah:{n}", f"{n} · Your voice · Mynah 🐦") for n in names]
+
+
 class SilentTTS:
     def __init__(self, speed=1.0):
         self.wps = 2.5 * float(speed)
@@ -607,6 +638,8 @@ def make_tts(settings, log=print):
         return PiperTTS(rest, speed, log, smart, pk, emph)
     if kind in CLOUD:
         return CloudTTS(kind, rest, speed, st, settings, log)
+    if kind == "mynah":
+        return MynahTTS(rest, st, speed, log, smart, voice_lang(vid, settings), emph)
     if kind == "clone":
         return ChatterboxTTS(rest or settings.get("clone_sample", ""), st, settings.get("device", "auto"), log,
                              smart, voice_lang(vid, settings), emph)

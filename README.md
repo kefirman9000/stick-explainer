@@ -20,6 +20,7 @@ A Windows app that makes long informational videos with hand-drawn stick figure 
   - **Piper:** voices in 15+ languages, free, each one downloads once.
   - **Premium voices with your own key:** OpenAI, ElevenLabs, Microsoft Azure, Google Cloud.
   - **Voice cloning (Chatterbox):** clone any voice from a 10-20 second sample. This is optional and experimental.
+  - **Your own voices (Mynah):** if you use [Mynah](https://github.com/kefirman9000/mynah) 1.3 or newer, your saved cloned voices show up at the top of the voice list (🐦). Mynah does the speaking on this PC; if it isn't open, it starts in the background and closes itself after 30 idle minutes.
   - **Narrator styles:** Natural, Documentary, Lecture, Energetic YouTuber, Calm and Dramatic. Each sets the pace and pauses, and premium voices also change how they perform.
   - **▶ Preview** any voice or any slide.
 - **🎹 Studio Lab music:** if you have [Studio Lab](https://github.com/kefirman9000/studio-lab), pick a *🎹 Studio Lab* track in the music list (Lo-fi chill, Calm ambient, Cinematic documentary, Soft piano, Uplifting, Downtempo, Jazz hop, Synthwave, Neoclassical strings, Bossa nova, or Auto to fit the topic). Every video gets new, original music made for its length: no licence to check and nothing for Content ID to match. The lead melody is left out so it doesn't fight the voice, and long videos get a few tracks joined with crossfades. Stick Explainer finds Studio Lab in its usual install folder, or set the folder in the Render tab. If it isn't found, the built-in music is used.

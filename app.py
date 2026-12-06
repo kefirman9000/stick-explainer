@@ -2371,6 +2371,7 @@ class App(tk.Tk):
             a, b, w = tts.parse_blend(self.s["voice_blend"])
             if b:
                 choices.append((tts.blend_id(a, b, w), tts.blend_label(a, b, w)))
+        choices += tts.mynah_voice_choices()
         choices += tts.local_voice_choices()
         if self.clone_var.get():
             choices.append((f"clone:{self.clone_var.get()}", f"Cloned · {os.path.basename(self.clone_var.get())}"
@@ -2400,7 +2401,7 @@ class App(tk.Tk):
         if flt == "Other languages":
             return vid.split(":")[0] in ("kokoro", "piper") and "English" not in label
         if flt == "Premium & cloned":
-            return vid.split(":")[0] in tuple(tts.CLOUD) + ("clone",)
+            return vid.split(":")[0] in tuple(tts.CLOUD) + ("clone", "mynah")
         return True
 
     def _finish_voice_list(self, choices, labels, flt):
